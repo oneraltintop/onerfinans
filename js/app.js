@@ -34,7 +34,7 @@ import { renderListView } from "./ui-list.js";
 import { renderAnalyticsView } from "./ui-analytics.js";
 import { createModalController, renderSettingsView } from "./ui-modals.js";
 
-const SW_VERSION = "v3";
+const SW_VERSION = "v4";
 
 const state = {
   settings: { ...DEFAULT_SETTINGS },
