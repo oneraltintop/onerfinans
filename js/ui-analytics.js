@@ -1,0 +1,202 @@
+import { formatCurrency, formatCycleLabel, formatShortDate } from "./cycle.js";
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function renderTrendSvg(trendPoints, selectedIdx, settings) {
+  const count = trendPoints.length;
+  const maxVal = Math.max(
+    1,
+    ...trendPoints.flatMap((p) => [p.incomeTotal, p.expenseTotal])
+  );
+  const width = Math.max(320, count * 52);
+  const height = 160;
+  const padTop = 14;
+  const padBottom = 26;
+  const plotH = height - padTop - padBottom;
+  const slotW = width / count;
+  const barW = Math.min(16, Math.max(8, (slotW - 14) / 2));
+
+  const bars = trendPoints.map((p, idx) => {
+    const cx = idx * slotW + slotW / 2;
+    const incH = Math.max(p.incomeTotal > 0 ? 4 : 0, (p.incomeTotal / maxVal) * plotH);
+    const expH = Math.max(p.expenseTotal > 0 ? 4 : 0, (p.expenseTotal / maxVal) * plotH);
+    const incY = padTop + plotH - incH;
+    const expY = padTop + plotH - expH;
+    const isSel = idx === selectedIdx;
+
+    return `
+      <g class="trend-bar-group" data-action="select-trend" data-trend-idx="${idx}">
+        ${isSel ? `<rect x="${cx - slotW / 2 + 2}" y="4" width="${slotW - 4}" height="${height - 6}" rx="10" fill="rgba(37,99,235,0.16)" />` : ""}
+        <rect x="${cx - barW - 2}" y="${incY}" width="${barW}" height="${incH}" rx="4" fill="#22C55E" opacity="${isSel ? 1 : 0.85}" />
+        <rect x="${cx + 2}" y="${expY}" width="${barW}" height="${expH}" rx="4" fill="#F43F5E" opacity="${isSel ? 1 : 0.85}" />
+        <text x="${cx}" y="${height - 8}" text-anchor="middle" font-size="11" font-weight="${isSel ? 700 : 500}" fill="${isSel ? "#F8FAFC" : "#94A3B8"}">${escapeHtml(p.shortLabel)}</text>
+      </g>
+    `;
+  }).join("");
+
+  const activePoint = trendPoints[selectedIdx] || trendPoints[trendPoints.length - 1];
+  const fmt = (n) => formatCurrency(n, { privacy: settings.privacyMode, currency: settings.currency });
+
+  return `
+    <div class="trend-svg-wrap">
+      <svg class="trend-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Aylık gelir ve gider trend grafiği">
+        <line x1="0" y1="${padTop + plotH}" x2="${width}" y2="${padTop + plotH}" stroke="rgba(148,163,184,0.2)" stroke-width="1" />
+        ${bars}
+      </svg>
+    </div>
+    <div class="trend-legend">
+      <span><i class="legend-box" style="background:#22C55E"></i>Gelir</span>
+      <span><i class="legend-box" style="background:#F43F5E"></i>Gider</span>
+    </div>
+    ${activePoint ? `
+      <div class="trend-detail-box">
+        <strong>${escapeHtml(formatCycleLabel(activePoint.cycle))}</strong>
+        <span class="tabular" style="color:var(--income)">+${escapeHtml(fmt(activePoint.incomeTotal))}</span>
+        <span class="tabular" style="color:var(--expense)">-${escapeHtml(fmt(activePoint.expenseTotal))}</span>
+        <span class="tabular" style="font-weight:800">Net: ${escapeHtml(fmt(activePoint.balance))}</span>
+      </div>
+    ` : ""}
+  `;
+}
+
+export function renderAnalyticsView({
+  analytics,
+  trendPoints,
+  trendMonths,
+  selectedTrendIdx,
+  expandedCatId,
+  settings,
+}) {
+  const fmt = (n) => formatCurrency(n, { privacy: settings.privacyMode, currency: settings.currency });
+  const balClass = analytics.balance >= 0 ? "positive" : "negative";
+
+  const catHtml = analytics.categoryBreakdown.length === 0
+    ? `<div class="card-subtitle">Bu dönemde gider kaydı bulunmuyor.</div>`
+    : `<div class="cat-bar-list">
+        ${analytics.categoryBreakdown.map((cat) => {
+          const isOpen = expandedCatId === cat.categoryId;
+          const itemsHtml = isOpen
+            ? `<div class="cat-bar-items">
+                ${cat.items.map((it) => `
+                  <div class="cat-mini-row">
+                    <span>${escapeHtml(it.title)} <small style="color:var(--text-muted)">· ${escapeHtml(formatShortDate(it.dueDate, false))}</small></span>
+                    <strong class="tabular">${escapeHtml(fmt(it.amount))}</strong>
+                  </div>
+                `).join("")}
+              </div>`
+            : "";
+
+          return `
+            <div>
+              <button type="button" class="cat-bar-item" data-action="toggle-analytics-cat" data-cat-id="${escapeHtml(cat.categoryId)}">
+                <div class="cat-bar-top">
+                  <span class="cat-bar-name">
+                    <span class="cat-dot" style="background:${escapeHtml(cat.color)}"></span>
+                    ${escapeHtml(cat.name)}
+                    <span class="group-count">${cat.count}</span>
+                  </span>
+                  <span class="cat-bar-val tabular">${escapeHtml(fmt(cat.total))} <small style="color:var(--text-muted)">%${cat.ratio}</small></span>
+                </div>
+                <div class="cat-bar-track">
+                  <div class="cat-bar-fill" style="width:${Math.max(2, cat.ratio)}%; background:${escapeHtml(cat.color)}"></div>
+                </div>
+              </button>
+              ${itemsHtml}
+            </div>
+          `;
+        }).join("")}
+      </div>`;
+
+  const safeTrendIdx = selectedTrendIdx != null && selectedTrendIdx >= 0 && selectedTrendIdx < trendPoints.length
+    ? selectedTrendIdx
+    : trendPoints.length - 1;
+
+  return `
+    <!-- Gelir / Gider / Kalan -->
+    <section class="card">
+      <div class="summary-3col">
+        <div class="summary-col">
+          <div class="summary-label">Gelir</div>
+          <div class="summary-value income tabular">${escapeHtml(fmt(analytics.incomeTotal))}</div>
+        </div>
+        <div class="summary-col">
+          <div class="summary-label">Gider</div>
+          <div class="summary-value expense tabular">${escapeHtml(fmt(analytics.expenseTotal))}</div>
+        </div>
+        <div class="summary-col">
+          <div class="summary-label">Kalan</div>
+          <div class="summary-value ${balClass} tabular">${escapeHtml(fmt(analytics.balance))}</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Ödeme Durumu -->
+    <section class="card">
+      <div class="progress-head">
+        <div>
+          <h3 class="card-title">Ödeme Durumu</h3>
+          <span class="card-subtitle">${analytics.paidCount} / ${analytics.totalCount} gider ödendi</span>
+        </div>
+        <span class="progress-pct tabular">%${analytics.paidRatio}</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" style="width:${analytics.paidRatio}%"></div>
+      </div>
+      <div class="progress-meta tabular">
+        <span>Ödenen: <strong style="color:var(--income)">${escapeHtml(fmt(analytics.paidExpenseTotal))}</strong></span>
+        <span>Kalan: <strong>${escapeHtml(fmt(analytics.unpaidExpenseTotal))}</strong></span>
+      </div>
+    </section>
+
+    <!-- Kategori Dağılımı -->
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Kategori Dağılımı</h3>
+        <span class="card-subtitle">Detay için dokun</span>
+      </div>
+      ${catHtml}
+    </section>
+
+    <!-- Aylık Trend -->
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Aylık Trend</h3>
+        <div class="segmented" role="group" aria-label="Trend aralığı">
+          <button type="button" class="seg-btn ${trendMonths === 6 ? "active" : ""}" data-action="set-trend-months" data-months="6">6 Ay</button>
+          <button type="button" class="seg-btn ${trendMonths === 12 ? "active" : ""}" data-action="set-trend-months" data-months="12">12 Ay</button>
+        </div>
+      </div>
+      ${renderTrendSvg(trendPoints, safeTrendIdx, settings)}
+    </section>
+
+    <!-- Veriyi Dışa Aktar Kısayolları -->
+    <button type="button" class="action-card-btn" data-action="export-json">
+      <span class="action-icon-circle">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 17v2a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-2"/></svg>
+      </span>
+      <span class="action-card-text">
+        <span class="action-card-title">JSON Yedek Al</span>
+        <span class="action-card-sub">Tüm geçmiş ve ayarları tek dosyada yedekle</span>
+      </span>
+      <span aria-hidden="true" style="color:var(--text-muted)">›</span>
+    </button>
+
+    <button type="button" class="action-card-btn" data-action="export-csv">
+      <span class="action-icon-circle">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="12" y2="16"/></svg>
+      </span>
+      <span class="action-card-text">
+        <span class="action-card-title">CSV Dışa Aktar</span>
+        <span class="action-card-sub">Bu dönemi Excel uyumlu CSV olarak indir</span>
+      </span>
+      <span aria-hidden="true" style="color:var(--text-muted)">›</span>
+    </button>
+  `;
+}

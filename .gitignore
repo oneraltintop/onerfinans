@@ -1,0 +1,7 @@
+*.backup.json
+*-yedek.json
+*.yedek.json
+*.csv
+local-data/
+.DS_Store
+Thumbs.db
