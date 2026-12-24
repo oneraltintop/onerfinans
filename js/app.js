@@ -28,7 +28,7 @@ import { renderListView } from "./ui-list.js";
 import { renderAnalyticsView } from "./ui-analytics.js";
 import { createModalController, renderSettingsView } from "./ui-modals.js";
 
-const SW_VERSION = "v1";
+const SW_VERSION = "v2";
 
 const state = {
   settings: { ...DEFAULT_SETTINGS },
@@ -108,7 +108,7 @@ function applyTheme(themePref) {
   }
   document.documentElement.setAttribute("data-theme", effective);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", effective === "light" ? "#f1f5f9" : "#0a0e17");
+  if (meta) meta.setAttribute("content", effective === "light" ? "#eef3f7" : "#080e15");
 }
 
 function syncChrome() {
@@ -116,7 +116,7 @@ function syncChrome() {
   const isAnalytics = state.activeTab === "analytics";
   const isSettings = state.activeTab === "settings";
 
-  el.topbarTitle.textContent = isSettings ? "Ayarlar" : "ONERFINANS";
+  el.topbarTitle.innerHTML = isSettings ? "AYAR<em>LAR</em>" : "ONER<em>FINANS</em>";
   el.btnSearchToggle.classList.toggle("hidden", !isList);
   el.btnSearchToggle.classList.toggle("is-active", state.searchOpen && isList);
   el.viewMenuWrap.classList.toggle("hidden", !isList);

@@ -33,10 +33,10 @@ function renderTrendSvg(trendPoints, selectedIdx, settings) {
 
     return `
       <g class="trend-bar-group" data-action="select-trend" data-trend-idx="${idx}">
-        ${isSel ? `<rect x="${cx - slotW / 2 + 2}" y="4" width="${slotW - 4}" height="${height - 6}" rx="10" fill="rgba(37,99,235,0.16)" />` : ""}
-        <rect x="${cx - barW - 2}" y="${incY}" width="${barW}" height="${incH}" rx="4" fill="#22C55E" opacity="${isSel ? 1 : 0.85}" />
-        <rect x="${cx + 2}" y="${expY}" width="${barW}" height="${expH}" rx="4" fill="#F43F5E" opacity="${isSel ? 1 : 0.85}" />
-        <text x="${cx}" y="${height - 8}" text-anchor="middle" font-size="11" font-weight="${isSel ? 700 : 500}" fill="${isSel ? "#F8FAFC" : "#94A3B8"}">${escapeHtml(p.shortLabel)}</text>
+        ${isSel ? `<rect x="${cx - slotW / 2 + 2}" y="4" width="${slotW - 4}" height="${height - 6}" rx="10" fill="rgba(112,225,243,0.16)" />` : ""}
+        <rect x="${cx - barW - 2}" y="${incY}" width="${barW}" height="${incH}" rx="4" fill="#c0fa67" opacity="${isSel ? 1 : 0.85}" />
+        <rect x="${cx + 2}" y="${expY}" width="${barW}" height="${expH}" rx="4" fill="#ff6b6b" opacity="${isSel ? 1 : 0.85}" />
+        <text x="${cx}" y="${height - 8}" text-anchor="middle" font-size="11" font-weight="${isSel ? 700 : 500}" fill="${isSel ? "#F5F7FA" : "#b8c7d3"}">${escapeHtml(p.shortLabel)}</text>
       </g>
     `;
   }).join("");
@@ -52,8 +52,8 @@ function renderTrendSvg(trendPoints, selectedIdx, settings) {
       </svg>
     </div>
     <div class="trend-legend">
-      <span><i class="legend-box" style="background:#22C55E"></i>Gelir</span>
-      <span><i class="legend-box" style="background:#F43F5E"></i>Gider</span>
+      <span><i class="legend-box" style="background:#c0fa67"></i>Gelir</span>
+      <span><i class="legend-box" style="background:#ff6b6b"></i>Gider</span>
     </div>
     ${activePoint ? `
       <div class="trend-detail-box">
@@ -120,7 +120,7 @@ export function renderAnalyticsView({
 
   return `
     <!-- Gelir / Gider / Kalan -->
-    <section class="card">
+    <section class="card hero-card">
       <div class="summary-3col">
         <div class="summary-col">
           <div class="summary-label">Gelir</div>
