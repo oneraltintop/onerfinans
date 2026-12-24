@@ -23,7 +23,7 @@ function pillGlyph(status) {
   if (status === "overdue") {
     return `<span aria-hidden="true">!</span>`;
   }
-  if (status === "soon") {
+  if (status === "today" || status === "soon") {
     return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><polyline points="12 8 12 12 14.5 14"/></svg>`;
   }
   return `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><line x1="7" y1="12" x2="17" y2="12"/></svg>`;
@@ -31,6 +31,39 @@ function pillGlyph(status) {
 
 function chevronSvg() {
   return `<svg class="group-chevron" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
+}
+
+function renderCycleSummaryCard(items, type, settings) {
+  const fmt = (n) => formatCurrency(n, {
+    privacy: settings.privacyMode,
+    currency: settings.currency,
+  });
+  const total = items.reduce((s, i) => s + i.amount, 0);
+  const done = items.filter((i) => i.paid).reduce((s, i) => s + i.amount, 0);
+  const remaining = Math.max(0, total - done);
+
+  const lTotal = type === "income" ? "Toplam Gelir" : "Toplam Gider";
+  const lDone = type === "income" ? "Alınan" : "Ödenen";
+  const lRem = type === "income" ? "Kalan Gelir" : "Kalan Gider";
+
+  return `
+    <section class="card hero-card list-summary-card" aria-label="Dönem özeti">
+      <div class="summary-3col">
+        <div class="summary-col">
+          <div class="summary-label">${lTotal}</div>
+          <div class="summary-value tabular">${escapeHtml(fmt(total))}</div>
+        </div>
+        <div class="summary-col">
+          <div class="summary-label">${lDone}</div>
+          <div class="summary-value income tabular">${escapeHtml(fmt(done))}</div>
+        </div>
+        <div class="summary-col">
+          <div class="summary-label">${lRem}</div>
+          <div class="summary-value ${remaining > 0 ? "positive" : ""} tabular">${escapeHtml(fmt(remaining))}</div>
+        </div>
+      </div>
+    </section>
+  `;
 }
 
 function renderItemRow(item, catMap, settings) {
@@ -73,7 +106,17 @@ function renderItemRow(item, catMap, settings) {
   `;
 }
 
-function renderGroupCard({ groupKey, title, items, catMap, settings, statusClass = "", dotColor = null, collapsedSet }) {
+function renderGroupCard({
+  groupKey,
+  title,
+  items,
+  catMap,
+  settings,
+  statusClass = "",
+  dotColor = null,
+  collapsedSet,
+  bulkStatus = null,
+}) {
   if (items.length === 0) return "";
   const total = items.reduce((sum, i) => sum + i.amount, 0);
   const isCollapsed = collapsedSet.has(groupKey);
@@ -85,19 +128,26 @@ function renderGroupCard({ groupKey, title, items, catMap, settings, statusClass
     ? `<span class="cat-dot" style="background:${escapeHtml(dotColor)}"></span>`
     : "";
 
+  const bulkBtnHtml = bulkStatus && items.length > 1
+    ? `<button type="button" class="bulk-mark-btn" data-action="mark-group-paid" data-bulk-status="${escapeHtml(bulkStatus)}" title="Tümünü işaretle">Tümünü ✓</button>`
+    : "";
+
   return `
     <section class="group-card ${statusClass} ${isCollapsed ? "collapsed" : ""}" data-group-card="${escapeHtml(groupKey)}">
-      <button type="button" class="group-header" data-action="toggle-group" data-group-key="${escapeHtml(groupKey)}" aria-expanded="${isCollapsed ? "false" : "true"}">
-        <span class="group-head-left">
-          <span class="group-title-row">
-            ${dotHtml}
-            <span class="group-title">${escapeHtml(title)}</span>
-            <span class="group-count">${items.length}</span>
+      <div class="group-header-wrap">
+        <button type="button" class="group-header" data-action="toggle-group" data-group-key="${escapeHtml(groupKey)}" aria-expanded="${isCollapsed ? "false" : "true"}">
+          <span class="group-head-left">
+            <span class="group-title-row">
+              ${dotHtml}
+              <span class="group-title">${escapeHtml(title)}</span>
+              <span class="group-count">${items.length}</span>
+            </span>
+            <span class="group-total tabular">${escapeHtml(amtText)}</span>
           </span>
-          <span class="group-total tabular">${escapeHtml(amtText)}</span>
-        </span>
-        ${chevronSvg()}
-      </button>
+          ${chevronSvg()}
+        </button>
+        ${bulkBtnHtml}
+      </div>
       <div class="group-body">
         ${items.map((it) => renderItemRow(it, catMap, settings)).join("")}
       </div>
@@ -219,8 +269,10 @@ export function renderListView({
     return renderEmpty(type, Boolean(query));
   }
 
+  const summaryHtml = renderCycleSummaryCard(filtered, type, settings);
+
   if (settings.listView === "calendar") {
-    return renderCalendarView({
+    return summaryHtml + renderCalendarView({
       items: filtered,
       cycle,
       todayStr,
@@ -243,7 +295,7 @@ export function renderListView({
       return sumB - sumA;
     });
 
-    return sorted
+    return summaryHtml + sorted
       .map(([cid, list]) => {
         const cat = catMap.get(cid);
         return renderGroupCard({
@@ -259,8 +311,9 @@ export function renderListView({
       .join("");
   }
 
-  // Duruma göre görünüm (varsayılan)
+  // Duruma göre görünüm: Gecikmiş → Bugün → Yaklaşan → Gelecek → Ödenen / Alınan
   const overdue = filtered.filter((i) => i.status === "overdue");
+  const today = filtered.filter((i) => i.status === "today");
   const soon = filtered.filter((i) => i.status === "soon");
   const upcoming = filtered.filter((i) => i.status === "upcoming");
   const paid = filtered.filter((i) => i.status === "paid");
@@ -268,6 +321,9 @@ export function renderListView({
   const alertChips = [];
   if (overdue.length > 0) {
     alertChips.push(`<span class="alert-chip overdue">● ${overdue.length} gecikmiş</span>`);
+  }
+  if (today.length > 0) {
+    alertChips.push(`<span class="alert-chip soon">● ${today.length} bugün</span>`);
   }
   if (soon.length > 0) {
     alertChips.push(`<span class="alert-chip soon">● ${soon.length} yaklaşıyor</span>`);
@@ -278,6 +334,7 @@ export function renderListView({
 
   const paidTitle = type === "income" ? "Alınan" : "Ödenen";
   return [
+    summaryHtml,
     alertHtml,
     renderGroupCard({
       groupKey: `st_${type}_overdue`,
@@ -287,10 +344,21 @@ export function renderListView({
       settings,
       statusClass: "status-overdue",
       collapsedSet: collapsedGroups,
+      bulkStatus: "overdue",
+    }),
+    renderGroupCard({
+      groupKey: `st_${type}_today`,
+      title: "Bugün",
+      items: today,
+      catMap,
+      settings,
+      statusClass: "status-today",
+      collapsedSet: collapsedGroups,
+      bulkStatus: "today",
     }),
     renderGroupCard({
       groupKey: `st_${type}_soon`,
-      title: "Bugün / Yaklaşan",
+      title: "Yaklaşan",
       items: soon,
       catMap,
       settings,

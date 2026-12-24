@@ -32,13 +32,14 @@ export function formatBadge(recurrence, index, totalCount = null) {
 }
 
 /**
- * Bir kalemin güncel durumunu belirler: paid | overdue | soon | upcoming
+ * Bir kalemin güncel durumunu belirler: paid | overdue | today | soon | upcoming
  */
 export function classifyStatus(item, todayStr) {
   if (item.paid) return "paid";
   if (item.dueDate < todayStr) return "overdue";
   const delta = diffDays(todayStr, item.dueDate);
-  if (delta >= 0 && delta <= 3) return "soon";
+  if (delta === 0) return "today";
+  if (delta >= 1 && delta <= 3) return "soon";
   return "upcoming";
 }
 
@@ -246,10 +247,78 @@ export function computeCycleAnalytics({ series = [], entries = [], categories = 
     paidCount,
     totalCount,
     overdueCount: expenses.filter((i) => i.status === "overdue").length,
+    todayCount: expenses.filter((i) => i.status === "today").length,
     soonCount: expenses.filter((i) => i.status === "soon").length,
     categoryBreakdown,
     incomes,
     expenses,
+  };
+}
+
+/**
+ * Tüm zamanlar toplamları ve aktif taksitli planların kalan borç yükünü hesaplar.
+ */
+export function computeLifetimeSummary({ series = [], entries = [], todayStr }) {
+  const entryByKey = new Map();
+  for (const e of entries) {
+    if (e.seriesId && e.index != null) {
+      entryByKey.set(`${e.seriesId}#${e.index}`, e);
+    }
+  }
+
+  let totalIncomeAllTime = 0;
+  let totalExpenseAllTime = 0;
+  let paidExpenseAllTime = 0;
+
+  for (const e of entries) {
+    if (e.deleted) continue;
+    const amt = Number(e.amount) || 0;
+    if (e.type === "income") {
+      totalIncomeAllTime += amt;
+    } else {
+      totalExpenseAllTime += amt;
+      if (e.paid) paidExpenseAllTime += amt;
+    }
+  }
+
+  let remainingInstallmentTotal = 0;
+  let remainingInstallmentCount = 0;
+  let activeInstallmentPlans = 0;
+
+  for (const s of series) {
+    if (s.type !== "expense" || s.recurrence !== "installment") continue;
+    const maxIdx = getSeriesMaxIndex(s);
+    if (!Number.isFinite(maxIdx) || maxIdx < 1) continue;
+
+    let planRemaining = 0;
+    for (let idx = 1; idx <= maxIdx; idx += 1) {
+      const existing = entryByKey.get(`${s.id}#${idx}`);
+      if (existing?.deleted || existing?.paid) continue;
+      const dueDate = existing?.dueDate || buildOccurrenceDate(s, idx);
+      // Yalnız henüz ödenmemiş veya gelecekteki taksitleri say
+      if (!existing?.paid) {
+        const amt = existing
+          ? Number(existing.amount) || 0
+          : s.variableAmount
+            ? 0
+            : Number(s.defaultAmount) || 0;
+        if (dueDate >= todayStr || existing) {
+          remainingInstallmentTotal += amt;
+          remainingInstallmentCount += 1;
+          planRemaining += 1;
+        }
+      }
+    }
+    if (planRemaining > 0) activeInstallmentPlans += 1;
+  }
+
+  return {
+    totalIncomeAllTime,
+    totalExpenseAllTime,
+    paidExpenseAllTime,
+    remainingInstallmentTotal,
+    remainingInstallmentCount,
+    activeInstallmentPlans,
   };
 }
 

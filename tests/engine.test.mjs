@@ -2,7 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { getCycleForDate } from "../js/cycle.js";
 import {
+  classifyStatus,
   computeCycleAnalytics,
+  computeLifetimeSummary,
   computeTrend,
   projectCycleItems,
 } from "../js/engine.js";
@@ -205,4 +207,38 @@ test("computeCycleAnalytics ve computeTrend toplamları doğru hesaplar", () => 
   assert.equal(trend[1].shortLabel, "Kas");
   assert.equal(trend[2].shortLabel, "Ara");
   assert.equal(trend[2].expenseTotal, 9700);
+});
+
+test("classifyStatus today ve soon durumlarını ayrı sınıflandırır", () => {
+  assert.equal(classifyStatus({ paid: true, dueDate: "2026-12-20" }, "2026-12-25"), "paid");
+  assert.equal(classifyStatus({ paid: false, dueDate: "2026-12-24" }, "2026-12-25"), "overdue");
+  assert.equal(classifyStatus({ paid: false, dueDate: "2026-12-25" }, "2026-12-25"), "today");
+  assert.equal(classifyStatus({ paid: false, dueDate: "2026-12-27" }, "2026-12-25"), "soon");
+  assert.equal(classifyStatus({ paid: false, dueDate: "2026-12-30" }, "2026-12-25"), "upcoming");
+});
+
+test("computeLifetimeSummary kalan taksit yükü ve tüm zamanlar ödenen toplamını hesaplar", () => {
+  const life = computeLifetimeSummary({
+    series: [
+      {
+        id: "ser_t",
+        type: "expense",
+        recurrence: "installment",
+        totalCount: 4,
+        defaultAmount: 1000,
+        variableAmount: false,
+        dayOfMonth: 15,
+        startDate: "2026-11-15",
+      },
+    ],
+    entries: [
+      { id: "e1", seriesId: "ser_t", index: 1, type: "expense", dueDate: "2026-11-15", amount: 1000, paid: true, deleted: false },
+      { id: "e2", seriesId: "ser_t", index: 2, type: "expense", dueDate: "2026-12-15", amount: 1000, paid: true, deleted: false },
+    ],
+    todayStr: "2026-12-25",
+  });
+  assert.equal(life.paidExpenseAllTime, 2000);
+  assert.equal(life.remainingInstallmentCount, 2);
+  assert.equal(life.remainingInstallmentTotal, 2000);
+  assert.equal(life.activeInstallmentPlans, 1);
 });

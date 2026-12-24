@@ -66,8 +66,80 @@ function renderTrendSvg(trendPoints, selectedIdx, settings) {
   `;
 }
 
+function renderFlowCard(analytics, fmt) {
+  const base = Math.max(analytics.incomeTotal, analytics.expenseTotal, 1);
+  const segs = analytics.categoryBreakdown
+    .filter((c) => c.total > 0)
+    .map((c) => ({
+      name: c.name,
+      color: c.color,
+      amount: c.total,
+      pct: (c.total / base) * 100,
+    }));
+
+  if (analytics.balance > 0) {
+    segs.push({
+      name: "Kalan",
+      color: "#70e1f3",
+      amount: analytics.balance,
+      pct: (analytics.balance / base) * 100,
+    });
+  }
+
+  if (segs.length === 0) {
+    return "";
+  }
+
+  return `
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Nakit Akışı</h3>
+        <span class="card-subtitle">Gelir → Kategoriler &amp; Kalan</span>
+      </div>
+      <div class="flow-bar" role="img" aria-label="Nakit akışı dağılım çubuğu">
+        ${segs.map((s) => `<span class="flow-seg" style="width:${Math.max(1.5, s.pct).toFixed(2)}%; background:${escapeHtml(s.color)}" title="${escapeHtml(s.name)}: ${escapeHtml(fmt(s.amount))}"></span>`).join("")}
+      </div>
+      <div class="flow-legend">
+        ${segs.slice(0, 6).map((s) => `
+          <span class="flow-leg-item">
+            <i class="legend-box" style="background:${escapeHtml(s.color)}"></i>
+            ${escapeHtml(s.name)} <strong class="tabular">${escapeHtml(fmt(s.amount))}</strong>
+          </span>
+        `).join("")}
+      </div>
+    </section>
+  `;
+}
+
+function renderLifetimeCard(lifetime, fmt) {
+  if (!lifetime) return "";
+  return `
+    <section class="card">
+      <div class="card-header">
+        <h3 class="card-title">Taksit Yükü &amp; Tüm Zamanlar</h3>
+        <span class="card-subtitle">${lifetime.activeInstallmentPlans} aktif taksit planı</span>
+      </div>
+      <div class="summary-3col">
+        <div class="summary-col">
+          <div class="summary-label">Kalan Taksit</div>
+          <div class="summary-value expense tabular">${escapeHtml(fmt(lifetime.remainingInstallmentTotal))}</div>
+        </div>
+        <div class="summary-col">
+          <div class="summary-label">Kalan Adet</div>
+          <div class="summary-value positive tabular">${lifetime.remainingInstallmentCount}</div>
+        </div>
+        <div class="summary-col">
+          <div class="summary-label">Ödenen Toplam</div>
+          <div class="summary-value income tabular">${escapeHtml(fmt(lifetime.paidExpenseAllTime))}</div>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
 export function renderAnalyticsView({
   analytics,
+  lifetime,
   trendPoints,
   trendMonths,
   selectedTrendIdx,
@@ -155,6 +227,12 @@ export function renderAnalyticsView({
       </div>
     </section>
 
+    <!-- Nakit Akışı -->
+    ${renderFlowCard(analytics, fmt)}
+
+    <!-- Taksit Yükü & Tüm Zamanlar -->
+    ${renderLifetimeCard(lifetime, fmt)}
+
     <!-- Kategori Dağılımı -->
     <section class="card">
       <div class="card-header">
@@ -195,6 +273,17 @@ export function renderAnalyticsView({
       <span class="action-card-text">
         <span class="action-card-title">CSV Dışa Aktar</span>
         <span class="action-card-sub">Bu dönemi Excel uyumlu CSV olarak indir</span>
+      </span>
+      <span aria-hidden="true" style="color:var(--text-muted)">›</span>
+    </button>
+
+    <button type="button" class="action-card-btn" data-action="print-report">
+      <span class="action-icon-circle">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+      </span>
+      <span class="action-card-text">
+        <span class="action-card-title">PDF / Yazdır</span>
+        <span class="action-card-sub">Bu dönemin özet raporunu PDF olarak kaydet</span>
       </span>
       <span aria-hidden="true" style="color:var(--text-muted)">›</span>
     </button>

@@ -1,4 +1,5 @@
 import { formatShortDate } from "./cycle.js";
+import { parseTurkishNumber } from "./csv.js";
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -271,10 +272,16 @@ export function createModalController(modalRoot) {
         </div>
       </div>
 
-      <label class="field ${state.recurrence === "installment" ? "" : "hidden"}" id="f-total-wrap">
-        <span class="field-label">Toplam Taksit Sayısı (ay)</span>
-        <input type="number" id="f-total-count" class="input tabular" min="2" max="120" value="${escapeHtml(String(initial.totalCount || 6))}" />
-      </label>
+      <div class="field-row-2 ${state.recurrence === "once" ? "hidden" : ""}" id="f-rec-extra-wrap">
+        <label class="field ${state.recurrence === "installment" ? "" : "hidden"}" id="f-total-wrap">
+          <span class="field-label">Toplam Taksit (ay)</span>
+          <input type="number" id="f-total-count" class="input tabular" min="2" max="120" value="${escapeHtml(String(initial.totalCount || 6))}" />
+        </label>
+        <label class="field ${isEdit ? "hidden" : ""}" id="f-start-idx-wrap">
+          <span class="field-label">Başlangıç No (kaçıncı?)</span>
+          <input type="number" id="f-start-index" class="input tabular" min="1" max="120" value="${escapeHtml(String(initial.index || 1))}" />
+        </label>
+      </div>
 
       <label class="switch-row">
         <span class="switch-row-text">
@@ -311,8 +318,10 @@ export function createModalController(modalRoot) {
         const amountInput = sheet.querySelector("#f-amount");
         const dateInput = sheet.querySelector("#f-date");
         const catGrid = sheet.querySelector("#f-cat-grid");
+        const recExtraWrap = sheet.querySelector("#f-rec-extra-wrap");
         const totalWrap = sheet.querySelector("#f-total-wrap");
         const totalInput = sheet.querySelector("#f-total-count");
+        const startIndexInput = sheet.querySelector("#f-start-index");
         const varInput = sheet.querySelector("#f-variable");
         const paidInput = sheet.querySelector("#f-paid");
         const notesInput = sheet.querySelector("#f-notes");
@@ -343,6 +352,7 @@ export function createModalController(modalRoot) {
             sheet.querySelectorAll("[data-rec-pick]").forEach((b) => {
               b.classList.toggle("active", b.dataset.recPick === state.recurrence);
             });
+            recExtraWrap.classList.toggle("hidden", state.recurrence === "once");
             totalWrap.classList.toggle("hidden", state.recurrence !== "installment");
           });
         });
@@ -354,11 +364,13 @@ export function createModalController(modalRoot) {
             titleInput.style.borderColor = "#ef4444";
             return;
           }
-          const rawAmt = amountInput.value.trim().replace(/\./g, "").replace(",", ".");
-          const amount = rawAmt === "" ? 0 : Math.max(0, Number.parseFloat(rawAmt) || 0);
+          const rawAmt = amountInput.value.trim();
+          const amount = rawAmt === "" ? 0 : Math.max(0, Math.abs(parseTurkishNumber(rawAmt)));
           const dueDate = dateInput.value || initial.dueDate;
+          const rawStartIdx = startIndexInput ? Number.parseInt(startIndexInput.value, 10) : 1;
+          const startIndex = state.recurrence === "once" ? 1 : Math.max(1, Math.min(120, rawStartIdx || 1));
           const totalCount = state.recurrence === "installment"
-            ? Math.max(2, Math.min(120, Number.parseInt(totalInput.value, 10) || 2))
+            ? Math.max(startIndex, Math.max(2, Math.min(120, Number.parseInt(totalInput.value, 10) || 2)))
             : state.recurrence === "once"
               ? 1
               : null;
@@ -371,6 +383,7 @@ export function createModalController(modalRoot) {
             categoryId: state.categoryId,
             recurrence: state.recurrence,
             totalCount,
+            startIndex,
             variableAmount: varInput.checked,
             paid: paidInput.checked,
             notes: notesInput.value.trim(),
@@ -384,6 +397,11 @@ export function createModalController(modalRoot) {
 
         if (!isEdit) {
           setTimeout(() => titleInput.focus(), 60);
+        } else if (initial.variableAmount && Number(initial.amount) === 0) {
+          setTimeout(() => {
+            amountInput.focus();
+            amountInput.select();
+          }, 60);
         }
       },
     });

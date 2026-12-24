@@ -1,4 +1,5 @@
 import {
+  addMonthsClamped,
   formatCycleLabel,
   generateId,
   getCycleForDate,
@@ -22,13 +23,18 @@ import {
   saveSetting,
   validateBackupPayload,
 } from "./db.js";
-import { computeCycleAnalytics, computeTrend, projectCycleItems } from "./engine.js";
+import {
+  computeCycleAnalytics,
+  computeLifetimeSummary,
+  computeTrend,
+  projectCycleItems,
+} from "./engine.js";
 import { exportToCsv, parseOdedimmiCsv } from "./csv.js";
 import { renderListView } from "./ui-list.js";
 import { renderAnalyticsView } from "./ui-analytics.js";
 import { createModalController, renderSettingsView } from "./ui-modals.js";
 
-const SW_VERSION = "v2";
+const SW_VERSION = "v3";
 
 const state = {
   settings: { ...DEFAULT_SETTINGS },
@@ -188,8 +194,14 @@ function render() {
       monthsBack: state.trendMonths,
       todayStr: state.todayStr,
     });
+    const lifetime = computeLifetimeSummary({
+      series: state.series,
+      entries: state.entries,
+      todayStr: state.todayStr,
+    });
     el.mainContent.innerHTML = renderAnalyticsView({
       analytics,
+      lifetime,
       trendPoints,
       trendMonths: state.trendMonths,
       selectedTrendIdx: state.selectedTrendIdx,
@@ -301,6 +313,11 @@ function openCreateModal() {
     onSave: async (form) => {
       const nowIso = new Date().toISOString();
       const parsedDate = parseISODate(form.dueDate);
+      const startIndex = form.startIndex || 1;
+      const seriesStartDate = startIndex > 1
+        ? addMonthsClamped(form.dueDate, -(startIndex - 1), parsedDate.day)
+        : form.dueDate;
+
       const seriesObj = {
         id: generateId("ser"),
         type: form.type,
@@ -311,7 +328,7 @@ function openCreateModal() {
         recurrence: form.recurrence,
         totalCount: form.totalCount,
         dayOfMonth: parsedDate.day,
-        startDate: form.dueDate,
+        startDate: seriesStartDate,
         endAfterIndex: null,
         notes: form.notes,
         createdAt: nowIso,
@@ -319,12 +336,12 @@ function openCreateModal() {
       };
       await putSeries(seriesObj);
 
-      // İlk dönem kaydını (ödendiyse veya not/tutar özelse) somutlaştır
-      if (form.paid || form.recurrence === "once" || form.variableAmount) {
+      // İlk / seçili dönem kaydını (ödendiyse, tek seferlikse, değişkense veya başlangıç no > 1 ise) somutlaştır
+      if (form.paid || form.recurrence === "once" || form.variableAmount || startIndex > 1) {
         await putEntry({
           id: generateId("ent"),
           seriesId: seriesObj.id,
-          index: 1,
+          index: startIndex,
           type: form.type,
           title: form.title,
           categoryId: form.categoryId,
@@ -400,6 +417,20 @@ function openEditModal(item) {
           notes: form.notes,
           updatedAt: nowIso,
         });
+        // Gelecek dönemlerdeki somut entry kayıtlarını da tutarlı güncelle
+        const futureEntries = state.entries.filter(
+          (e) => e.seriesId === parentSeries.id && !e.deleted && e.index > item.index
+        );
+        for (const fe of futureEntries) {
+          await putEntry({
+            ...fe,
+            type: form.type,
+            title: form.title,
+            categoryId: form.categoryId,
+            amount: form.variableAmount ? fe.amount : form.amount,
+            updatedAt: nowIso,
+          });
+        }
         await applySingleEntry();
         showToast("Bu ve sonraki dönemler güncellendi");
       };
@@ -727,6 +758,59 @@ function bindEvents() {
     if (editBtn) {
       const item = findItemById(editBtn.dataset.itemId);
       if (item) openEditModal(item);
+      return;
+    }
+
+    const bulkBtn = e.target.closest('[data-action="mark-group-paid"]');
+    if (bulkBtn) {
+      const targetStatus = bulkBtn.dataset.bulkStatus;
+      const targets = state.currentItemsCache.filter((i) => i.status === targetStatus && !i.paid);
+      if (targets.length === 0) return;
+      const backups = targets.map((item) => ({
+        item,
+        prev: item.entryId ? state.entries.find((en) => en.id === item.entryId) || null : null,
+      }));
+      const createdIds = [];
+      const nowIso = new Date().toISOString();
+      for (const { item, prev } of backups) {
+        const entryObj = prev
+          ? { ...prev, paid: true, paidAt: nowIso, updatedAt: nowIso }
+          : {
+            id: generateId("ent"),
+            seriesId: item.seriesId,
+            index: item.index,
+            type: item.type,
+            title: item.title,
+            categoryId: item.categoryId,
+            dueDate: item.dueDate,
+            amount: item.amount,
+            paid: true,
+            paidAt: nowIso,
+            deleted: false,
+            notes: item.notes || "",
+            updatedAt: nowIso,
+          };
+        if (!prev) createdIds.push(entryObj.id);
+        await putEntry(entryObj);
+      }
+      await reloadFromDb();
+      showToast(`${targets.length} kayıt işaretlendi`, {
+        undoLabel: "Geri al",
+        onUndo: async () => {
+          for (const { prev } of backups) {
+            if (prev) await putEntry(prev);
+          }
+          for (const cid of createdIds) {
+            await deleteEntry(cid);
+          }
+          await reloadFromDb();
+        },
+      });
+      return;
+    }
+
+    if (e.target.closest('[data-action="print-report"]')) {
+      window.print();
       return;
     }
 
