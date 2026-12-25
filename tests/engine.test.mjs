@@ -242,3 +242,112 @@ test("computeLifetimeSummary kalan taksit yükü ve tüm zamanlar ödenen toplam
   assert.equal(life.remainingInstallmentTotal, 2000);
   assert.equal(life.activeInstallmentPlans, 1);
 });
+
+const plan = {
+  id: "plan", type: "expense", recurrence: "installment", title: "Taksit",
+  startDate: "2026-10-15", dayOfMonth: 15, totalCount: 3, defaultAmount: 1000,
+};
+const firstPaid = {
+  id: "e1", seriesId: plan.id, index: 1, type: "expense",
+  dueDate: "2026-10-15", amount: 1000, paid: true,
+};
+const todayStr = "2026-12-26";
+
+test("computeLifetimeSummary son vade geçse de kayıtsız borçları ve aktif planı korur", () => {
+  const data = { series: [plan], entries: [firstPaid] };
+  const expected = {
+    totalIncomeAllTime: 0, totalExpenseAllTime: 1000, paidExpenseAllTime: 1000,
+    remainingInstallmentTotal: 2000, remainingInstallmentCount: 2, activeInstallmentPlans: 1,
+  };
+  for (const date of ["2026-11-14", "2026-11-15", "2026-11-16", todayStr]) {
+    assert.deepEqual(computeLifetimeSummary({ ...data, todayStr: date }), expected, date);
+  }
+});
+
+test("computeLifetimeSummary kayıtsız ilk taksiti sonraki ödemenin arkasında gizlemez", () => {
+  const series = [{ ...plan, createdAt: "2026-10-01T09:00:00Z" }];
+  const entries = [{ ...firstPaid, index: 2, dueDate: "2026-11-15", updatedAt: "2026-11-15T12:00:00Z" }];
+  const life = computeLifetimeSummary({ series, entries, todayStr });
+  assert.equal(life.remainingInstallmentCount, 2);
+  assert.equal(life.remainingInstallmentTotal, 2000);
+});
+
+test("computeLifetimeSummary somut tutarı bir kez sayar, silinen ve durdurulan taksitleri atlar", () => {
+  const series = [{ ...plan, totalCount: 5, endAfterIndex: 4 }];
+  const entries = [
+    firstPaid,
+    { ...firstPaid, id: "e2", index: 2, dueDate: "2026-11-15", paid: false, amount: 750 },
+    { ...firstPaid, id: "e4", index: 4, dueDate: "2027-01-15", paid: false, deleted: true },
+  ];
+  const life = computeLifetimeSummary({ series, entries, todayStr });
+  assert.equal(life.remainingInstallmentCount, 2);
+  assert.equal(life.remainingInstallmentTotal, 1750);
+  assert.equal(life.totalExpenseAllTime, 1750);
+  const variable = computeLifetimeSummary({ series: [{ ...series[0], variableAmount: true }], entries, todayStr });
+  assert.equal(variable.remainingInstallmentCount, 2);
+  assert.equal(variable.remainingInstallmentTotal, 750);
+});
+
+test("3/5 başlangıcı ilk iki taksiti borçlandırmaz, sonraki gecikmeyi sayar", () => {
+  const series = [{ ...plan, startIndex: 3, totalCount: 5 }];
+  const entries = [{ ...firstPaid, index: 3, dueDate: "2026-12-15" }];
+  const life = computeLifetimeSummary({ series, entries, todayStr: "2027-01-20" });
+  assert.equal(life.remainingInstallmentCount, 2);
+  assert.equal(life.remainingInstallmentTotal, 2000);
+  assert.equal(life.activeInstallmentPlans, 1);
+  const items = projectCycleItems({ series, entries, cycle: getCycleForDate(todayStr, 15), todayStr });
+  assert.equal(items[0].badge, "3/5");
+  assert.equal(items[0].dueDate, "2026-12-15");
+  const stopped = computeLifetimeSummary({ series: [{ ...series[0], endAfterIndex: 2 }], entries, todayStr });
+  assert.equal(stopped.activeInstallmentPlans, 0);
+  assert.equal(stopped.remainingInstallmentCount, 0);
+});
+
+test("eski planda yalnız seriyle birlikte oluşturulan taksit başlangıcı belirler", () => {
+  const createdAt = "2026-12-01T09:00:00Z";
+  const series = [{ ...plan, createdAt }];
+  const entries = [{ ...firstPaid, index: 3, dueDate: "2026-12-15", updatedAt: createdAt }];
+  const life = computeLifetimeSummary({ series, entries, todayStr });
+  assert.equal(life.remainingInstallmentTotal, 0);
+  assert.equal(life.remainingInstallmentCount, 0);
+  assert.equal(life.activeInstallmentPlans, 0);
+  const fromFirst = computeLifetimeSummary({ series: [{ ...series[0], startIndex: 1 }], entries, todayStr });
+  assert.equal(fromFirst.remainingInstallmentTotal, 2000);
+});
+
+test("başlangıçtan önce sanal taksit üretilmez, başlangıçtaki açık taksit sayılır", () => {
+  const series = [{ ...plan, startIndex: 3 }];
+  const entries = [{ ...firstPaid, index: 3, dueDate: "2026-12-15", paid: false, amount: 900 }];
+  const cycle = getCycleForDate("2026-11-15", 15);
+  assert.deepEqual(projectCycleItems({ series, entries, cycle, todayStr }), []);
+  const life = computeLifetimeSummary({ series, entries, todayStr });
+  assert.equal(life.remainingInstallmentTotal, 900);
+  assert.equal(life.remainingInstallmentCount, 1);
+  assert.equal(life.activeInstallmentPlans, 1);
+});
+
+test("eski başlangıç kaydı düzenlense de ilk oluşturma zamanı ve sıra korunur", () => {
+  const createdAt = "2026-11-01T09:00:00Z";
+  const series = [{ ...plan, createdAt }];
+  const entries = [
+    { ...firstPaid, id: "e3", index: 3, dueDate: "2026-12-15", updatedAt: createdAt },
+    { ...firstPaid, index: 2, dueDate: "2026-11-15", createdAt, updatedAt: "2026-11-16T10:00:00Z", paid: false },
+  ];
+  const life = computeLifetimeSummary({ series, entries, todayStr });
+  assert.equal(life.remainingInstallmentCount, 1);
+  assert.equal(life.remainingInstallmentTotal, 1000);
+});
+
+test("tamamen sanal iki planın gecikmiş taksitleri ayrı sayılır, gelir ve tekil gider eklenmez", () => {
+  const series = [
+    plan,
+    { ...plan, id: "ikinci", startIndex: 2, defaultAmount: 400 },
+    { ...plan, id: "gelir", type: "income" },
+    { ...plan, id: "tek", recurrence: "once" },
+  ];
+  const life = computeLifetimeSummary({ series, entries: [], todayStr });
+  assert.equal(life.remainingInstallmentTotal, 3800);
+  assert.equal(life.remainingInstallmentCount, 5);
+  assert.equal(life.activeInstallmentPlans, 2);
+  assert.equal(life.totalExpenseAllTime, 0);
+});

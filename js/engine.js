@@ -56,21 +56,43 @@ function getSeriesMaxIndex(series) {
   return maxIdx;
 }
 
+function indexSchedule(series, entries) {
+  const seriesById = new Map(series.map((s) => [s.id, s]));
+  const entryByKey = new Map();
+  const firstLegacyEntries = new Map();
+  for (const e of entries) {
+    if (!e.seriesId || e.index == null) continue;
+    entryByKey.set(`${e.seriesId}#${e.index}`, e);
+
+    const s = seriesById.get(e.seriesId);
+    if (s?.recurrence !== "installment" || s.startIndex != null || !s.createdAt) continue;
+    const idx = Number(e.index);
+    const first = firstLegacyEntries.get(s.id);
+    if (Number.isInteger(idx) && idx >= 1 && (!first || idx < first.index)) {
+      firstLegacyEntries.set(s.id, e);
+    }
+  }
+
+  function firstIndex(s) {
+    if (s.recurrence !== "installment") return 1;
+    const start = Number(s.startIndex);
+    if (Number.isInteger(start) && start >= 1) return start;
+
+    // Eski sürüm, seçilen taksiti seriyle aynı anda kaydetti. Daha sonraki
+    // bir ödeme, önceki taksitlerin ödendiğini göstermez.
+    const first = firstLegacyEntries.get(s.id);
+    if (first && (first.createdAt ?? first.updatedAt) === s.createdAt) return Number(first.index);
+    return 1;
+  }
+
+  return { seriesById, entryByKey, firstIndex };
+}
+
 /**
  * Seçili döneme düşen tüm gider veya gelir kalemlerini (somut + sanal) projekte eder.
  */
 export function projectCycleItems({ series = [], entries = [], cycle, type = "expense", todayStr }) {
-  const seriesById = new Map();
-  for (const s of series) {
-    seriesById.set(s.id, s);
-  }
-
-  const entryByKey = new Map();
-  for (const e of entries) {
-    if (e.seriesId && e.index != null) {
-      entryByKey.set(`${e.seriesId}#${e.index}`, e);
-    }
-  }
+  const { seriesById, entryByKey, firstIndex } = indexSchedule(series, entries);
 
   const result = [];
   const includedEntryIds = new Set();
@@ -87,7 +109,7 @@ export function projectCycleItems({ series = [], entries = [], cycle, type = "ex
     const minMonthOffset = monthDiff(startParsed.year, startParsed.month, cycleStart.year, cycleStart.month) - 1;
     const maxMonthOffset = monthDiff(startParsed.year, startParsed.month, cycleEnd.year, cycleEnd.month) + 1;
 
-    const startIdx = Math.max(1, minMonthOffset + 1);
+    const startIdx = Math.max(firstIndex(s), minMonthOffset + 1);
     const endIdx = Math.min(maxIdx, Math.max(0, maxMonthOffset + 1));
 
     for (let idx = startIdx; idx <= endIdx; idx += 1) {
@@ -258,13 +280,8 @@ export function computeCycleAnalytics({ series = [], entries = [], categories = 
 /**
  * Tüm zamanlar toplamları ve aktif taksitli planların kalan borç yükünü hesaplar.
  */
-export function computeLifetimeSummary({ series = [], entries = [], todayStr }) {
-  const entryByKey = new Map();
-  for (const e of entries) {
-    if (e.seriesId && e.index != null) {
-      entryByKey.set(`${e.seriesId}#${e.index}`, e);
-    }
-  }
+export function computeLifetimeSummary({ series = [], entries = [] }) {
+  const { entryByKey, firstIndex } = indexSchedule(series, entries);
 
   let totalIncomeAllTime = 0;
   let totalExpenseAllTime = 0;
@@ -291,23 +308,19 @@ export function computeLifetimeSummary({ series = [], entries = [], todayStr }) 
     if (!Number.isFinite(maxIdx) || maxIdx < 1) continue;
 
     let planRemaining = 0;
-    for (let idx = 1; idx <= maxIdx; idx += 1) {
+    const startIdx = firstIndex(s);
+    for (let idx = startIdx; idx <= maxIdx; idx += 1) {
       const existing = entryByKey.get(`${s.id}#${idx}`);
       if (existing?.deleted || existing?.paid) continue;
-      const dueDate = existing?.dueDate || buildOccurrenceDate(s, idx);
-      // Yalnız henüz ödenmemiş veya gelecekteki taksitleri say
-      if (!existing?.paid) {
-        const amt = existing
-          ? Number(existing.amount) || 0
-          : s.variableAmount
-            ? 0
-            : Number(s.defaultAmount) || 0;
-        if (dueDate >= todayStr || existing) {
-          remainingInstallmentTotal += amt;
-          remainingInstallmentCount += 1;
-          planRemaining += 1;
-        }
-      }
+      // Vadenin geçmesi borcu kapatmaz. Sanal taksitler de plana dahildir.
+      const amt = existing
+        ? Number(existing.amount) || 0
+        : s.variableAmount
+          ? 0
+          : Number(s.defaultAmount) || 0;
+      remainingInstallmentTotal += amt;
+      remainingInstallmentCount += 1;
+      planRemaining += 1;
     }
     if (planRemaining > 0) activeInstallmentPlans += 1;
   }
