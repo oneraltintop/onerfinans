@@ -18,7 +18,7 @@ import {
   importAllData,
   loadAll,
   putCategory,
-  putEntry,
+  putEntry as storeEntry,
   putSeries,
   saveSetting,
   validateBackupPayload,
@@ -197,7 +197,6 @@ function render() {
     const lifetime = computeLifetimeSummary({
       series: state.series,
       entries: state.entries,
-      todayStr: state.todayStr,
     });
     el.mainContent.innerHTML = renderAnalyticsView({
       analytics,
@@ -238,6 +237,19 @@ async function reloadFromDb({ resetCycle = false } = {}) {
 function findItemById(rawId) {
   const id = decodeURIComponent(rawId);
   return state.currentItemsCache.find((i) => i.id === id) || null;
+}
+
+// Eski planlarda ilk kaydı düzenlerken başlangıcı gösteren zaman bilgisini koru.
+async function putEntry(entry) {
+  const previous = state.entries.find((e) => e.id === entry.id);
+  if (previous && !entry.createdAt) {
+    const parent = state.series.find((s) => s.id === entry.seriesId);
+    if (parent?.recurrence === "installment" && parent.startIndex == null &&
+        parent.createdAt && (previous.createdAt ?? previous.updatedAt) === parent.createdAt) {
+      return storeEntry({ ...entry, createdAt: parent.createdAt });
+    }
+  }
+  return storeEntry(entry);
 }
 
 async function toggleItemPaid(item) {
@@ -329,6 +341,7 @@ function openCreateModal() {
         totalCount: form.totalCount,
         dayOfMonth: parsedDate.day,
         startDate: seriesStartDate,
+        startIndex,
         endAfterIndex: null,
         notes: form.notes,
         createdAt: nowIso,
