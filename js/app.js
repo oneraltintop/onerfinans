@@ -34,7 +34,7 @@ import { renderListView } from "./ui-list.js";
 import { renderAnalyticsView } from "./ui-analytics.js";
 import { createModalController, renderSettingsView } from "./ui-modals.js";
 
-const SW_VERSION = "v4";
+const SW_VERSION = "v5";
 
 const state = {
   settings: { ...DEFAULT_SETTINGS },
@@ -969,26 +969,46 @@ function bindEvents() {
 async function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return;
   try {
-    const reg = await navigator.serviceWorker.register("./sw.js");
-    if (reg.waiting) {
-      el.swUpdateBanner.classList.remove("hidden");
-    }
-    reg.addEventListener("updatefound", () => {
+    const sw = navigator.serviceWorker;
+    let controlled = Boolean(sw.controller);
+    let reloading = false;
+    sw.addEventListener("controllerchange", () => {
+      if (!sw.controller || reloading) return;
+      if (controlled) {
+        reloading = true;
+        window.location.reload();
+      }
+      controlled = true;
+    });
+
+    const reg = await sw.register("./sw.js", { updateViaCache: "none" });
+    const showUpdate = () => el.swUpdateBanner.classList.remove("hidden");
+    const watchInstalling = () => {
       const worker = reg.installing;
       if (!worker) return;
       worker.addEventListener("statechange", () => {
-        if (worker.state === "installed" && navigator.serviceWorker.controller) {
-          el.swUpdateBanner.classList.remove("hidden");
-        }
+        if (worker.state === "installed" && sw.controller) showUpdate();
       });
-    });
+    };
+    reg.addEventListener("updatefound", watchInstalling);
+    watchInstalling();
+    if (reg.waiting) showUpdate();
+
     el.btnSwReload.addEventListener("click", () => {
       if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
       else window.location.reload();
     });
-    navigator.serviceWorker.addEventListener("controllerchange", () => {
-      window.location.reload();
+
+    // Mobilde uygulama yeniden açılmadan uzun süre arka planda kalabilir.
+    const checkUpdate = () => {
+      if (!reg.active || reg.installing || reg.waiting || !navigator.onLine) return;
+      reg.update().catch((err) => console.warn("Sürüm kontrolü yapılamadı:", err));
+    };
+    window.addEventListener("online", checkUpdate);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") checkUpdate();
     });
+    checkUpdate();
   } catch (err) {
     console.warn("Service worker kaydı atlandı:", err);
   }
