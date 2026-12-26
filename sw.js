@@ -1,4 +1,5 @@
-const CACHE_NAME = "onerfinans-v4";
+const CACHE_VERSION = 5;
+const CACHE_NAME = `onerfinans-v${CACHE_VERSION}`;
 const PRECACHE_ASSETS = [
   "./",
   "./index.html",
@@ -18,69 +19,62 @@ const PRECACHE_ASSETS = [
 ];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_ASSETS))
-  );
+  // HTTP önbelleğindeki v4 modüllerini yeni sürüme taşımayalım.
+  const requests = PRECACHE_ASSETS.map((path) => new Request(path, { cache: "reload" }));
+  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(requests)));
 });
 
+async function activateVersion() {
+  const keys = await caches.keys();
+  const outdated = keys.filter((key) => {
+    const match = /^onerfinans-v(\d+)$/.exec(key);
+    return match && Number(match[1]) < CACHE_VERSION;
+  });
+  await Promise.all(outdated.map((key) => caches.delete(key)));
+  await self.clients.claim();
+}
+
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((key) => key !== CACHE_NAME)
-            .map((key) => caches.delete(key))
-        )
-      )
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil(activateVersion());
 });
 
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING") {
-    self.skipWaiting();
+    event.waitUntil(self.skipWaiting());
   }
 });
 
+async function cachedResponse(key, navigation) {
+  const options = { cacheName: CACHE_NAME };
+  const hit = await caches.match(key, options);
+  if (hit || !navigation) return hit;
+  return caches.match("./", options);
+}
+
+async function saveResponse(key, response) {
+  if (!response.ok) return;
+  const copy = response.clone();
+  const cache = await caches.open(CACHE_NAME);
+  await cache.put(key, copy);
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
-  if (request.method !== "GET") return;
+  if (request.method !== "GET" || !request.url.startsWith(self.registration.scope)) return;
 
-  const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-
-  // Navigasyon isteklerinde network-first, çevrimdışında index.html fallback
-  if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put("./index.html", copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match("./index.html").then((res) => res || caches.match("./")))
-    );
-    return;
-  }
-
-  // Statik varlıklarda cache-first + arka planda güncelleme
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const fetchPromise = fetch(request)
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.ok) {
-            const copy = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return networkResponse;
-        })
-        .catch(() => cached);
-
-      return cached || fetchPromise;
-    })
+  const navigation = request.mode === "navigate";
+  const key = navigation ? "./index.html" : request;
+  const network = fetch(request, { cache: "no-cache" }).catch(() => Response.error());
+  event.waitUntil(
+    network.then((response) => saveResponse(key, response))
+      .catch((err) => console.warn("Önbellek yazılamadı:", err))
   );
+
+  // Sayfada önce ağı, statik dosyalarda önce bu sürümün önbelleğini kullan.
+  const cached = cachedResponse(key, navigation).catch(() => undefined);
+  if (navigation) {
+    event.respondWith(network.then(async (res) => res.ok ? res : (await cached) || res));
+  } else {
+    event.respondWith(cached.then((hit) => hit || network));
+  }
 });
