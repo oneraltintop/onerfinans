@@ -9,12 +9,12 @@ const { createServer } = require("node:http");
 const { extname } = require("node:path");
 const { chromium } = require("playwright");
 
-const base = "7f5cd977f670b7192c8ef8a889d1a5f33d1ebae9"; // PR #1 öncesi
+const base = "8f4b06d91b4f751cc17c6e3bf937351476324bff"; // v5
 const types = {
   ".html": "text/html", ".js": "text/javascript", ".css": "text/css",
   ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png",
 };
-const old = new Map(["sw.js", "js/app.js", "js/engine.js"].map((path) =>
+const old = new Map(["sw.js", "js/app.js", "js/engine.js", "js/db.js", "js/ui-modals.js", "js/ui-analytics.js"].map((path) =>
   [path, execFileSync("git", ["show", base + ":" + path])]
 ));
 let upgraded = false;
@@ -26,7 +26,7 @@ const server = createServer((req, res) => {
   try {
     const body = file === "setup.html" ? "<!doctype html>" :
       (!upgraded && old.get(file)) || readFileSync(file);
-    // Uzun HTTP önbellek ömrüyle eski v4 modüllerinin yeniden kullanılmasını sına.
+    // Uzun HTTP önbellek ömrüyle eski v5 modüllerinin yeniden kullanılmasını sına.
     const policy = file === "sw.js" ? "no-store" : "max-age=86400";
     res.writeHead(200, { "Content-Type": type, "Cache-Control": policy, "Content-Security-Policy": "style-src 'self' 'unsafe-inline'" }).end(body);
   } catch {
@@ -66,11 +66,11 @@ async function run() {
       await db.putSeries({
         id: "plan", type: "expense", title: "Deneme", categoryId: "cat_kk",
         recurrence: "installment", startDate: "2026-10-15", dayOfMonth: 15,
-        totalCount: 3, defaultAmount: 1000,
+        totalCount: 5, defaultAmount: 1000, createdAt: "2026-10-01T09:00:00Z",
       });
       await db.putEntry({
-        id: "paid", seriesId: "plan", index: 1, type: "expense", title: "Deneme",
-        categoryId: "cat_kk", dueDate: "2026-10-15", amount: 1000, paid: true,
+        id: "paid", seriesId: "plan", index: 3, type: "expense", title: "Deneme",
+        categoryId: "cat_kk", dueDate: "2026-12-15", amount: 1000, paid: true, updatedAt: "2026-12-15T09:00:00Z",
       });
       await caches.open("other-app-v1");
     });
@@ -83,7 +83,7 @@ async function run() {
       const card = page.locator(".card").filter({ hasText: "Taksit Yükü" });
       assert.deepEqual(await card.locator(".summary-value").allTextContents(), [amount, count, "1.000₺"]);
     }
-    await verify("v4", "0₺", "0");
+    await verify("v5", "4.000₺", "4");
     const before = await page.evaluate(snapshot);
     assert.equal(before.name, "onerfinans_db");
     assert.equal(before.entries.length, 1);
@@ -93,18 +93,36 @@ async function run() {
     upgraded = true;
     await page.evaluate(async () => { await (await navigator.serviceWorker.ready).update(); });
     await page.locator("#btn-sw-reload").waitFor();
-    assert.ok(await page.evaluate(() => caches.has("onerfinans-v4")));
+    assert.ok(await page.evaluate(() => caches.has("onerfinans-v5")));
     await Promise.all([page.waitForEvent("load"), page.locator("#btn-sw-reload").click()]);
-    await verify("v5", "2.000₺", "2");
+    await verify("v6", "4.000₺", "4");
     assert.deepEqual(await page.evaluate(snapshot), before);
     assert.deepEqual(await page.evaluate(async () => (await caches.keys()).sort()),
-      ["onerfinans-v5", "other-app-v1"]);
+      ["onerfinans-v6", "other-app-v1"]);
 
+    // İncelemeyi açmak ve vazgeçmek veriyi değiştirmez.
+    await page.getByRole("button", {name: "Taksitleri İncele"}).click();
+    await page.locator("#is-index").fill("3");
+    await page.getByText("Kalan taksit: 4 → 2.", {exact:false}).waitFor();
+    assert.ok(await page.locator("#is-save").isDisabled());
+    await page.getByRole("button", {name: "Vazgeç"}).click();
+    assert.deepEqual(await page.evaluate(snapshot), before);
+    await page.getByRole("button", {name: "Taksitleri İncele"}).click();
+    await page.locator("#is-index").fill("4");
+    await page.locator("#is-confirm").check();
+    assert.ok(await page.locator("#is-save").isDisabled());
+    await page.locator("#is-index").fill("3");
+    await page.locator("#is-confirm").check();
+    await page.locator("#is-save").click();
+    await page.locator("#is-save").waitFor({state:"detached"});
+    await verify("v6", "2.000₺", "2");
+    const corrected = { ...before, series: [{ ...before.series[0], startIndex: 3 }] };
+    assert.deepEqual(await page.evaluate(snapshot), corrected);
     await context.setOffline(true);
     await page.reload();
-    await verify("v5", "2.000₺", "2");
-    assert.deepEqual(await page.evaluate(snapshot), before);
-    console.log("v4 → v5, IndexedDB ve çevrimdışı açılış başarılı.");
+    await verify("v6", "2.000₺", "2");
+    assert.deepEqual(await page.evaluate(snapshot), corrected);
+    console.log("v5 → v6, IndexedDB, manuel düzeltme ve çevrimdışı açılış başarılı.");
   } finally {
     server.close();
     await browser.close();
