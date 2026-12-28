@@ -1,3 +1,5 @@
+import * as installmentEngine from "./engine.js";
+
 export const DB_NAME = "onerfinans_db";
 export const DB_VERSION = 1;
 export const SCHEMA_VERSION = 1;
@@ -148,6 +150,32 @@ export async function putSeries(seriesObj) {
   const tx = db.transaction("series", "readwrite");
   tx.objectStore("series").put(seriesObj);
   await txDone(tx);
+}
+
+// Aynı işlemde güncel planı ve kayıtları kontrol et. Eski bir önizleme ile yazma.
+export async function saveInstallmentStart(expectedSeries, expectedEntries, index) {
+  const db = await openDb();
+  const tx = db.transaction(["series", "entries"], "readwrite");
+  const done = txDone(tx);
+  const seriesStore = tx.objectStore("series");
+  try {
+    const [current, entries] = await Promise.all([
+      reqToPromise(seriesStore.get(expectedSeries.id)),
+      reqToPromise(tx.objectStore("entries").index("by_series").getAll(expectedSeries.id)),
+    ]);
+    // loadAll ve indeks sorgusu aynı IDB birincil anahtar sırasını kullanır.
+    if (!current || JSON.stringify(current) !== JSON.stringify(expectedSeries) ||
+        JSON.stringify(entries) !== JSON.stringify(expectedEntries.filter(e => e.seriesId === expectedSeries.id))) {
+      throw new Error("Plan veya kayıtlar değişti. Ekranı kapatıp planı yeniden inceleyin.");
+    }
+    const { updated } = installmentEngine.previewInstallmentStart(current, entries, index);
+    seriesStore.put(updated);
+    await done;
+  } catch (error) {
+    try { tx.abort(); } catch { /* İşlem zaten kapanmış olabilir. */ }
+    await done.catch(() => {});
+    throw error;
+  }
 }
 
 export async function deleteSeriesWithEntries(seriesId) {

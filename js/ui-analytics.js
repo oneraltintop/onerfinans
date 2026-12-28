@@ -140,6 +140,7 @@ function renderLifetimeCard(lifetime, fmt) {
 export function renderAnalyticsView({
   analytics,
   lifetime,
+  installmentReview = 0,
   trendPoints,
   trendMonths,
   selectedTrendIdx,
@@ -232,6 +233,11 @@ export function renderAnalyticsView({
 
     <!-- Taksit Yükü & Tüm Zamanlar -->
     ${renderLifetimeCard(lifetime, fmt)}
+    ${installmentReview > 0 ? `<div class="card">
+      <h3 class="card-title">Başlangıç numarası belirsiz</h3>
+      <p>${installmentReview} taksitli gider planının başlangıcını kontrol edin. Kalan borç olduğundan yüksek görünebilir.</p>
+      <button type="button" class="btn btn-secondary" data-action="review-installment-starts">Taksitleri İncele</button>
+    </div>` : ""}
 
     <!-- Kategori Dağılımı -->
     <section class="card">

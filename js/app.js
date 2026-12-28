@@ -34,7 +34,14 @@ import { renderListView } from "./ui-list.js";
 import { renderAnalyticsView } from "./ui-analytics.js";
 import { createModalController, renderSettingsView } from "./ui-modals.js";
 
-const SW_VERSION = "v5";
+// Namespace imports tolerate a previously cached v5 module during rollout.
+import * as startEngine from "./engine.js";
+import * as startDb from "./db.js";
+
+const SW_VERSION = "v6";
+const reminderModule = import("./reminder-client.js").catch(() => null);
+let reminderApi = null;
+let reminderStatusText = null;
 
 const state = {
   settings: { ...DEFAULT_SETTINGS },
@@ -151,6 +158,95 @@ function syncChrome() {
   });
 }
 
+function installmentReviewPlans() {
+  if (typeof startEngine.inspectInstallmentStarts !== "function" ||
+      typeof startEngine.previewInstallmentStart !== "function" ||
+      typeof startDb.saveInstallmentStart !== "function" ||
+      typeof modal.openInstallmentReview !== "function") return null;
+  return startEngine.inspectInstallmentStarts(state);
+}
+
+function openInstallmentReview() {
+  const plans = installmentReviewPlans();
+  if (!plans) { showToast("Güncellemeyi uygulamak için uygulamayı yenileyin."); return; }
+  modal.openInstallmentReview({
+    plans, entries: state.entries, settings: state.settings,
+    preview: startEngine.previewInstallmentStart,
+    onSave: async (series, entries, index) => {
+      await startDb.saveInstallmentStart(series, entries, index);
+      await reloadFromDb();
+      showToast("Taksit başlangıcı kaydedildi");
+    },
+  });
+}
+
+function refreshReminderStatus() {
+  reminderStatusText = reminderApi?.reminderStatus().text ?? null;
+  const status = document.getElementById("reminder-status");
+  if (status && reminderStatusText) status.textContent = reminderStatusText;
+}
+
+async function syncPaymentReminders(force = false) {
+  reminderApi ||= await reminderModule;
+  if (!reminderApi) return;
+  try {
+    const data = reminderApi.reminderStatus().enabled ? await loadAll() : {};
+    await reminderApi.syncReminders(data, force);
+  }
+  catch { /* Durum Ayarlar'da gösterilir; yerel ödeme kaydını engellemez. */ }
+  refreshReminderStatus();
+}
+
+async function openPaymentReminders() {
+  reminderApi ||= await reminderModule;
+  if (!reminderApi) {showToast("Güncellemeyi uygulamak için yenileyin."); return;}
+  const status = reminderApi.reminderStatus();
+  modal.openSheet({
+    title: "Ödeme Bildirimleri",
+    bodyHtml: `
+      <div class="hint-box">Ödenmemiş giderler için vadeden 1 gün önce ve vade günü saat 10.00 ve 22.00 (Türkiye saati). Aynı saatteki ödemeler tek bildirimde toplanır. Başlık ve tutar sunucuya gönderilmez. Telefon ve sunucu internete bağlı olmalıdır. Çevrimdışı ödeme değişiklikleri bağlantı gelince eşitlenir.</div>
+      <div id="reminder-modal-status" class="hint-box"></div>
+      ${status.enabled || status.pending ? "" : `
+      <label class="field"><span class="field-label">Bildirim sunucusu HTTPS adresi</span><input id="rem-server" class="input" type="url" placeholder="https://…workers.dev/" autocomplete="off"></label>
+      <label class="field"><span class="field-label">Eşleştirme kodu</span><input id="rem-token" class="input" type="password" autocomplete="new-password"></label>`}
+      <div class="hint-box">Bildirim takvimi uygulama açıldıkça ve veriler değiştikçe gelecek 366 gün için yenilenir. Bir yıldan uzun süre açılmazsa yeniden eşitleyin.</div>
+      <div id="rem-error" role="alert" style="color:var(--danger)"></div>
+    `,
+    footerHtml: status.enabled
+      ? '<button type="button" class="btn btn-secondary" id="rem-disable">Kapat</button><button type="button" class="btn btn-secondary" id="rem-sync">Eşitle</button><button type="button" class="btn btn-primary" id="rem-test">Test bildirimi</button>'
+      : status.pending
+        ? '<button type="button" class="btn btn-primary" id="rem-sync">Silme işlemini tamamla</button>'
+        : '<button type="button" class="btn btn-secondary" data-modal-close>Vazgeç</button><button type="button" class="btn btn-primary" id="rem-enable">Bildirimleri Aç</button>',
+    onBind(sheet) {
+      const $ = id => sheet.querySelector("#" + id);
+      $("reminder-modal-status").textContent = status.text;
+      const buttons = [...sheet.querySelectorAll("button[id]")];
+      const bind = (id, fn, reopen = false) => $(id)?.addEventListener("click", async () => {
+        buttons.forEach(b => b.disabled = true);
+        $("rem-error").textContent = "";
+        try {
+          await fn();
+          refreshReminderStatus();
+          if (reopen) { modal.close(); await openPaymentReminders(); return; }
+          $("reminder-modal-status").textContent = reminderApi.reminderStatus().text;
+          if (id === "rem-test") $("reminder-modal-status").textContent = "Test bildirimi sunucu tarafından kabul edildi.";
+        } catch (err) {
+          refreshReminderStatus();
+          $("rem-error").textContent = err.message;
+          $("reminder-modal-status").textContent = reminderApi.reminderStatus().text;
+        } finally { buttons.forEach(b => b.disabled = false); }
+      });
+      bind("rem-enable", () => reminderApi.enableReminders({
+        server: $("rem-server").value.trim(), token: $("rem-token").value.trim(),
+        data: {series:state.series,entries:state.entries},
+      }), true);
+      bind("rem-disable", () => reminderApi.disableReminders(), true);
+      bind("rem-sync", async () => reminderApi.syncReminders(status.pending ? {} : await loadAll(), true), status.pending);
+      bind("rem-test", () => reminderApi.testReminder());
+    },
+  });
+}
+
 function render() {
   syncChrome();
 
@@ -201,6 +297,7 @@ function render() {
     el.mainContent.innerHTML = renderAnalyticsView({
       analytics,
       lifetime,
+      installmentReview: installmentReviewPlans()?.filter(p => p.source === "uncertain" && p.series.type === "expense").length,
       trendPoints,
       trendMonths: state.trendMonths,
       selectedTrendIdx: state.selectedTrendIdx,
@@ -214,6 +311,8 @@ function render() {
     settings: state.settings,
     storagePersisted: state.storagePersisted,
     swVersion: SW_VERSION,
+    reminderStatus: reminderStatusText ?? "Kurulum veya eşitleme",
+    installmentReview: installmentReviewPlans()?.filter(p => p.source === "uncertain").length,
     categoriesCount: state.categories.length,
     seriesCount: state.series.length,
     entryCount: state.entries.length,
@@ -232,6 +331,7 @@ async function reloadFromDb({ resetCycle = false } = {}) {
   }
   applyTheme(state.settings.theme);
   render();
+  void syncPaymentReminders();
 }
 
 function findItemById(rawId) {
@@ -871,6 +971,16 @@ function bindEvents() {
       return;
     }
 
+    if (e.target.closest('[data-action="payment-reminders"]')) {
+      await openPaymentReminders();
+      return;
+    }
+
+    if (e.target.closest('[data-action="review-installment-starts"]')) {
+      openInstallmentReview();
+      return;
+    }
+
     if (e.target.closest('[data-action="export-json"]')) {
       await handleExportJson();
       return;
@@ -1028,6 +1138,13 @@ async function bootstrap() {
   }
 
   registerServiceWorker();
+  window.addEventListener("online", () => { void syncPaymentReminders(true); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") void syncPaymentReminders();
+  });
+  setInterval(() => {
+    if (document.visibilityState === "visible") void syncPaymentReminders();
+  }, 10 * 60 * 1000);
 }
 
 bootstrap().catch((err) => {

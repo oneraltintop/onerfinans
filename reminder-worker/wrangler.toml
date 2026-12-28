@@ -1,0 +1,13 @@
+name = "onerfinans-reminders"
+main = "worker.mjs"
+compatibility_date = "2026-12-28"
+[vars]
+APP_ORIGIN = "https://oneraltintop.github.io"
+VAPID_PUBLIC_KEY = "REPLACE_WITH_PUBLIC_KEY"
+VAPID_SUBJECT = "https://oneraltintop.github.io/onerfinans/"
+[triggers]
+crons = ["*/5 * * * *"]
+[[d1_databases]]
+binding = "DB"
+database_name = "onerfinans-reminders"
+database_id = "REPLACE_WITH_DATABASE_ID"

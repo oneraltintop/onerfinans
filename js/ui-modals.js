@@ -1,4 +1,4 @@
-import { formatShortDate } from "./cycle.js";
+import { formatCurrency, formatShortDate } from "./cycle.js";
 import { parseTurkishNumber } from "./csv.js";
 
 function escapeHtml(str) {
@@ -10,7 +10,7 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
-export function renderSettingsView({ settings, storagePersisted, swVersion, categoriesCount, seriesCount, entryCount }) {
+export function renderSettingsView({ settings, storagePersisted, swVersion, categoriesCount, seriesCount, entryCount, installmentReview, reminderStatus }) {
   const backupText = settings.lastBackupAt
     ? `Son yedek: ${new Date(settings.lastBackupAt).toLocaleDateString("tr-TR", { day: "numeric", month: "short", year: "numeric" })}`
     : "Henüz yedek alınmadı";
@@ -85,6 +85,24 @@ export function renderSettingsView({ settings, storagePersisted, swVersion, cate
       </button>
     </div>
 
+    ${installmentReview == null ? "" : `<div class="settings-section-label">Taksitler</div>
+    <div class="settings-group">
+      <button type="button" class="settings-row" data-action="review-installment-starts">
+        <div class="settings-row-left"><div>
+          <div class="settings-title">Taksit Başlangıçlarını İncele</div>
+          <div class="settings-sub">${installmentReview} başlangıcı belirsiz plan · Kayıtları kontrol et</div>
+        </div></div><span aria-hidden="true">›</span>
+      </button>
+    </div>`}
+    ${reminderStatus == null ? "" : `<div class="settings-section-label">Bildirimler</div>
+    <div class="settings-group">
+      <button type="button" class="settings-row" data-action="payment-reminders">
+        <div class="settings-row-left"><div>
+          <div class="settings-title">Ödeme Bildirimleri</div>
+          <div class="settings-sub" id="reminder-status">${escapeHtml(reminderStatus)}</div>
+        </div></div><span aria-hidden="true">›</span>
+      </button>
+    </div>`}
     <div class="settings-section-label">Yedekleme ve Veri Aktarımı</div>
     <div class="settings-group">
       <button type="button" class="settings-row" data-action="export-json">
@@ -518,6 +536,78 @@ export function createModalController(modalRoot) {
     });
   }
 
+  function openInstallmentReview({ plans, entries, settings, preview, onSave }) {
+    const fmt = n => formatCurrency(n, { privacy: settings.privacyMode, currency: settings.currency });
+    const ordered = [...plans].sort((a,b) => Number(b.source === "uncertain") - Number(a.source === "uncertain"));
+    if (!ordered.length) {
+      openSheet({ title: "Taksit Başlangıçları", bodyHtml: '<div class="hint-box">Taksitli plan yok.</div>' });
+      return;
+    }
+    const labels = { explicit: "Kayıtlı", inferred: "Oluşturma zamanı eşleşti", uncertain: "Belirsiz" };
+    openSheet({
+      title: "Taksit Başlangıçları",
+      bodyHtml: `
+        <div class="hint-box">Ekstre veya ilk kayıt tarihine göre başlangıç numarasını doğrulayın. Daha sonraki ödeme tek başına önceki taksitlerin ödendiğini göstermez. Kaydedene kadar mevcut hesap değişmez.</div>
+        <label class="field"><span class="field-label">Plan</span>
+          <select class="input" id="is-plan">${ordered.map((p,i) =>
+            `<option value="${i}">${escapeHtml(p.series.title || p.series.id)} · ${p.series.type === "income" ? "Gelir" : "Gider"} · ${escapeHtml(p.series.startDate || "")} · ${labels[p.source]}</option>`).join("")}</select>
+        </label>
+        <div class="hint-box" id="is-detail"></div>
+        <label class="field"><span class="field-label">Doğrulanan başlangıç taksiti</span>
+          <input type="number" class="input tabular" id="is-index" min="1" step="1" required>
+        </label>
+        <div class="hint-box" id="is-preview" role="status"></div>
+        <label class="field"><span><input type="checkbox" id="is-confirm"> Başlangıcı kontrol ettim, bu numarayı kaydetmek istiyorum.</span></label>
+        <div id="is-error" role="alert" style="color:var(--danger)"></div>
+      `,
+      footerHtml: '<button type="button" class="btn btn-secondary" data-modal-close>Vazgeç</button><button type="button" class="btn btn-primary" id="is-save" disabled>Kaydet</button>',
+      onBind(sheet) {
+        const get = id => sheet.querySelector("#is-" + id);
+        const select = get("plan"), input = get("index"), confirm = get("confirm"), save = get("save");
+        let selected, busy = false;
+        function refresh() {
+          get("error").textContent = "";
+          save.disabled = true;
+          try {
+            const result = preview(selected.series, entries, input.valueAsNumber);
+            const {before, after} = result;
+            get("preview").textContent =
+              `Kalan taksit: ${before.remainingInstallmentCount} → ${after.remainingInstallmentCount}. Tutar: ${fmt(before.remainingInstallmentTotal)} → ${fmt(after.remainingInstallmentTotal)}. Fark: ${fmt(before.remainingInstallmentTotal - after.remainingInstallmentTotal)}.`;
+            save.disabled = busy || !confirm.checked;
+            return result;
+          } catch (error) {
+            get("preview").textContent = error.message;
+            return null;
+          }
+        }
+        function load() {
+          selected = ordered[Number(select.value)];
+          input.max = Number(selected.series.totalCount);
+          input.value = selected.index;
+          confirm.checked = false;
+          get("detail").textContent = `Durum: ${labels[selected.source]}. Hesap başlangıcı: ${selected.index}/${selected.series.totalCount}. En küçük kayıt: ${selected.firstRecordIndex ?? "yok"} (${selected.firstRecordDate ?? "tarih yok"}). 1. taksit için plan tarihi: ${selected.series.startDate || "yok"}.`;
+          refresh();
+        }
+        select.addEventListener("change", load);
+        input.addEventListener("input", () => { confirm.checked = false; refresh(); });
+        confirm.addEventListener("change", refresh);
+        save.addEventListener("click", async () => {
+          if (busy || !confirm.checked || !refresh()) return;
+          busy = true; save.disabled = true; input.disabled = select.disabled = confirm.disabled = true;
+          try {
+            await onSave(selected.series, entries, input.valueAsNumber);
+            close();
+          } catch (error) {
+            busy = false; input.disabled = select.disabled = confirm.disabled = false;
+            confirm.checked = false; refresh();
+            get("error").textContent = error.message;
+          }
+        });
+        load();
+      },
+    });
+  }
+
   function openImportPreview({ title, stats, allowModeChoice = true, onConfirm }) {
     const statsHtml = stats
       .map((s) => `<div class="preview-stat"><strong>${escapeHtml(s.value)}</strong><span>${escapeHtml(s.label)}</span></div>`)
@@ -571,6 +661,7 @@ export function createModalController(modalRoot) {
     openItemForm,
     openScopePrompt,
     openCategoryManager,
+    openInstallmentReview,
     openImportPreview,
     openConfirm,
   };

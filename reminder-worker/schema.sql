@@ -1,0 +1,7 @@
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY,
+  endpoint TEXT NOT NULL UNIQUE,
+  slots TEXT NOT NULL CHECK(json_valid(slots)),
+  last_sent INTEGER NOT NULL DEFAULT 0,
+  last_test INTEGER NOT NULL DEFAULT 0
+);

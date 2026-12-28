@@ -56,36 +56,68 @@ function getSeriesMaxIndex(series) {
   return maxIdx;
 }
 
+// Başlangıcı yalnızca açıkça kaydedilen değer veya aynı anda oluşan ilk kayıt kanıtlar.
+function startInfo(s, first) {
+  const total = Number(s.totalCount);
+  const valid = (n) => Number.isSafeInteger(total) && Number.isSafeInteger(n) && n >= 1 && n <= total;
+  const start = Number(s.startIndex);
+  if (Number.isSafeInteger(start) && start >= 1) return { index: start, source: valid(start) ? "explicit" : "uncertain" };
+  if (s.startIndex == null && s.createdAt && first &&
+      Number.isSafeInteger(Number(first.index)) && Number(first.index) >= 1 &&
+      (first.createdAt ?? first.updatedAt) === s.createdAt) {
+    return { index: Number(first.index), source: valid(Number(first.index)) ? "inferred" : "uncertain" };
+  }
+  return { index: 1, source: "uncertain" };
+}
+
 function indexSchedule(series, entries) {
   const seriesById = new Map(series.map((s) => [s.id, s]));
   const entryByKey = new Map();
-  const firstLegacyEntries = new Map();
+  const firstEntries = new Map();
   for (const e of entries) {
     if (!e.seriesId || e.index == null) continue;
     entryByKey.set(`${e.seriesId}#${e.index}`, e);
-
     const s = seriesById.get(e.seriesId);
-    if (s?.recurrence !== "installment" || s.startIndex != null || !s.createdAt) continue;
+    if (s?.recurrence !== "installment") continue;
     const idx = Number(e.index);
-    const first = firstLegacyEntries.get(s.id);
-    if (Number.isInteger(idx) && idx >= 1 && (!first || idx < first.index)) {
-      firstLegacyEntries.set(s.id, e);
+    const first = firstEntries.get(s.id);
+    if (Number.isSafeInteger(idx) && idx >= 1 && (!first || idx < Number(first.index))) {
+      firstEntries.set(s.id, e);
     }
   }
+  const info = (s) => startInfo(s, firstEntries.get(s.id));
+  const firstIndex = (s) => s.recurrence === "installment" ? info(s).index : 1;
+  return { seriesById, entryByKey, firstIndex, info, firstEntries };
+}
 
-  function firstIndex(s) {
-    if (s.recurrence !== "installment") return 1;
-    const start = Number(s.startIndex);
-    if (Number.isInteger(start) && start >= 1) return start;
+// İnceleme salt okunurdur. İlk görülen numara tek başına başlangıç kanıtı değildir.
+export function inspectInstallmentStarts({ series = [], entries = [] }) {
+  const schedule = indexSchedule(series, entries);
+  return series.filter(s => s.recurrence === "installment").map(s => ({
+    series: s,
+    ...schedule.info(s),
+    firstRecordIndex: schedule.firstEntries.has(s.id)
+      ? Number(schedule.firstEntries.get(s.id).index) : null,
+    firstRecordDate: schedule.firstEntries.get(s.id)?.dueDate ?? null,
+  }));
+}
 
-    // Eski sürüm, seçilen taksiti seriyle aynı anda kaydetti. Daha sonraki
-    // bir ödeme, önceki taksitlerin ödendiğini göstermez.
-    const first = firstLegacyEntries.get(s.id);
-    if (first && (first.createdAt ?? first.updatedAt) === s.createdAt) return Number(first.index);
-    return 1;
+// Sadece plan metadatası değişebilir; mevcut ödenmiş/açık somut kayıt korunur.
+export function previewInstallmentStart(series, entries, index) {
+  if (series?.recurrence !== "installment" ||
+      !Number.isSafeInteger(index) || index < 1 ||
+      !Number.isSafeInteger(Number(series.totalCount)) || index > Number(series.totalCount)) {
+    throw new Error("Başlangıç, toplam taksit sayısı içinde bir tam sayı olmalı.");
   }
-
-  return { seriesById, entryByKey, firstIndex };
+  const rows = entries.filter(e => e.seriesId === series.id);
+  if (rows.some(e => !e.deleted && (!Number.isSafeInteger(Number(e.index)) ||
+      Number(e.index) < index))) {
+    throw new Error("Seçilen başlangıçtan önce kayıtlı taksit var. Ödeme geçmişini korumak için bu başlangıç kaydedilemez.");
+  }
+  const updated = { ...series, startIndex: index };
+  // Gelir planlarında da aynı taksit sayma kurallarını göster.
+  const summarize = s => computeLifetimeSummary({ series: [{ ...s, type: "expense" }], entries: rows });
+  return { updated, before: summarize(series), after: summarize(updated) };
 }
 
 /**

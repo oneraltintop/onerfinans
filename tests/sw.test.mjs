@@ -6,14 +6,14 @@ import { runInNewContext } from "node:vm";
 const source = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const app = source("js/app.js");
 const scope = "https://example.test/onerfinans/";
-const current = "onerfinans-v5";
+const current = "onerfinans-v6";
 const engine = scope + "js/engine.js";
 
 function worker() {
   const handlers = {};
   const log = [];
   const files = new Map();
-  const keys = ["other", "onerfinans-v3", "onerfinans-v4", current, "onerfinans-v6", "onerfinans-v4-backup"];
+  const keys = ["other", "onerfinans-v3", "onerfinans-v4", "onerfinans-v5", current, "onerfinans-v7", "onerfinans-v4-backup"];
   const cache = {
     async addAll(requests) {
       for (const req of requests) {
@@ -62,16 +62,16 @@ function worker() {
   return { dispatch, get, files, log, cache, env };
 }
 
-test("v5 kurulumu güncel uygulamayı ve taksit motorunu birlikte indirir, kendiliğinden devralmaz", async () => {
+test("v6 kurulumu güncel uygulamayı ve taksit motorunu birlikte indirir, kendiliğinden devralmaz", async () => {
   const w = worker();
   await w.dispatch("install");
   assert.equal(w.files.get(engine), source("js/engine.js"));
   assert.equal(w.files.get(scope + "js/app.js"), app);
-  assert.match(app, /const SW_VERSION = "v5"/);
+  assert.match(app, /const SW_VERSION = "v6"/);
   assert.deepEqual(w.log, []);
 });
 
-test("eksik indirme kurulumu reddeder ve v4 silinmez", async () => {
+test("eksik indirme kurulumu reddeder ve v5 silinmez", async () => {
   const w = worker();
   w.cache.addAll = async () => { throw new Error("eksik"); };
   await assert.rejects(w.dispatch("install"), /eksik/);
@@ -85,10 +85,10 @@ test("Yenile mesajı ve etkinleştirme sadece önceki ONERFINANS sürümlerini t
   await w.dispatch("message", { data: { type: "SKIP_WAITING" } });
   assert.deepEqual(w.log, ["skip"]);
   await w.dispatch("activate");
-  assert.deepEqual(w.log, ["skip", "onerfinans-v3", "onerfinans-v4", "claim"]);
+  assert.deepEqual(w.log, ["skip", "onerfinans-v3", "onerfinans-v4", "onerfinans-v5", "claim"]);
 });
 
-test("çevrimdışı açılış ve modül istekleri sadece v5 kullanır", async () => {
+test("çevrimdışı açılış ve modül istekleri sadece v6 kullanır", async () => {
   const w = worker();
   await w.dispatch("install");
   assert.equal(await (await w.get(engine)).text(), source("js/engine.js"));
@@ -99,24 +99,26 @@ test("çevrimdışı açılış ve modül istekleri sadece v5 kullanır", async 
   assert.deepEqual(w.log, []);
 });
 
-test("statik yanıt arka planda yenilenir, sunucu hatası sağlam kopyayı bozmaz", async () => {
+test("v6 HTML ve modülleri sonraki ağ sürümüyle karışmaz", async () => {
   const w = worker();
-  w.files.set(engine, "önce");
-  w.env.fetch = async () => new Response("sonra");
-  assert.equal(await (await w.get(engine)).text(), "önce");
-  assert.equal(w.files.get(engine), "sonra");
-  w.env.fetch = async () => new Response("hata", { status: 503 });
-  assert.equal(await (await w.get(engine)).text(), "sonra");
-  assert.equal(w.files.get(engine), "sonra");
+  await w.dispatch("install");
+  let fetched = 0;
+  w.env.fetch = async () => { fetched++; return new Response("v7"); };
+  assert.equal(await (await w.get(engine)).text(), source("js/engine.js"));
+  assert.equal(await (await w.get(scope, "navigate")).text(), source("index.html"));
+  assert.equal(fetched, 0);
+  assert.equal(w.files.get(engine), source("js/engine.js"));
 });
 
-test("çevrimiçi açılış güncel sayfayı saklar, ağ hatasında aynı sayfayı açar", async () => {
+test("önbellekte olmayan isteğin ağ yanıtı alınır, sunucu hatası sağlam kopyayı bozmaz", async () => {
   const w = worker();
-  w.files.set(scope + "index.html", "eski");
+  const extra = scope + "extra.txt";
   w.env.fetch = async () => new Response("yeni");
-  assert.equal(await (await w.get(scope, "navigate")).text(), "yeni");
+  assert.equal(await (await w.get(extra)).text(), "yeni");
+  assert.equal(w.files.get(extra), "yeni");
   w.env.fetch = async () => new Response("hata", { status: 503 });
-  assert.equal(await (await w.get(scope, "navigate")).text(), "yeni");
+  assert.equal(await (await w.get(extra)).text(), "yeni");
+  assert.equal(w.files.get(extra), "yeni");
 });
 
 test("kapsam dışı ve GET olmayan istekler tarayıcıya bırakılır", async () => {
