@@ -6,14 +6,14 @@ import { runInNewContext } from "node:vm";
 const source = (path) => readFileSync(new URL("../" + path, import.meta.url), "utf8");
 const app = source("js/app.js");
 const scope = "https://example.test/onerfinans/";
-const current = "onerfinans-v6";
+const current = "onerfinans-v7";
 const engine = scope + "js/engine.js";
 
 function worker() {
   const handlers = {};
   const log = [];
   const files = new Map();
-  const keys = ["other", "onerfinans-v3", "onerfinans-v4", "onerfinans-v5", current, "onerfinans-v7", "onerfinans-v4-backup"];
+  const keys = ["other", "onerfinans-v3", "onerfinans-v4", "onerfinans-v5", "onerfinans-v6", current, "onerfinans-v8", "onerfinans-v4-backup"];
   const cache = {
     async addAll(requests) {
       for (const req of requests) {
@@ -62,16 +62,17 @@ function worker() {
   return { dispatch, get, files, log, cache, env };
 }
 
-test("v6 kurulumu güncel uygulamayı ve taksit motorunu birlikte indirir, kendiliğinden devralmaz", async () => {
+test("v7 kurulumu güncel uygulamayı ve taksit motorunu birlikte indirir, kendiliğinden devralmaz", async () => {
   const w = worker();
   await w.dispatch("install");
   assert.equal(w.files.get(engine), source("js/engine.js"));
   assert.equal(w.files.get(scope + "js/app.js"), app);
-  assert.match(app, /const SW_VERSION = "v6"/);
+  assert.equal(w.files.get(scope + "js/reminder-schedule.js"), source("js/reminder-schedule.js"));
+  assert.match(app, /const SW_VERSION = "v7"/);
   assert.deepEqual(w.log, []);
 });
 
-test("eksik indirme kurulumu reddeder ve v5 silinmez", async () => {
+test("eksik indirme kurulumu reddeder ve v6 silinmez", async () => {
   const w = worker();
   w.cache.addAll = async () => { throw new Error("eksik"); };
   await assert.rejects(w.dispatch("install"), /eksik/);
@@ -85,10 +86,10 @@ test("Yenile mesajı ve etkinleştirme sadece önceki ONERFINANS sürümlerini t
   await w.dispatch("message", { data: { type: "SKIP_WAITING" } });
   assert.deepEqual(w.log, ["skip"]);
   await w.dispatch("activate");
-  assert.deepEqual(w.log, ["skip", "onerfinans-v3", "onerfinans-v4", "onerfinans-v5", "claim"]);
+  assert.deepEqual(w.log, ["skip", "onerfinans-v3", "onerfinans-v4", "onerfinans-v5", "onerfinans-v6", "claim"]);
 });
 
-test("çevrimdışı açılış ve modül istekleri sadece v6 kullanır", async () => {
+test("çevrimdışı açılış ve modül istekleri sadece v7 kullanır", async () => {
   const w = worker();
   await w.dispatch("install");
   assert.equal(await (await w.get(engine)).text(), source("js/engine.js"));
@@ -99,11 +100,11 @@ test("çevrimdışı açılış ve modül istekleri sadece v6 kullanır", async 
   assert.deepEqual(w.log, []);
 });
 
-test("v6 HTML ve modülleri sonraki ağ sürümüyle karışmaz", async () => {
+test("v7 HTML ve modülleri sonraki ağ sürümüyle karışmaz", async () => {
   const w = worker();
   await w.dispatch("install");
   let fetched = 0;
-  w.env.fetch = async () => { fetched++; return new Response("v7"); };
+  w.env.fetch = async () => { fetched++; return new Response("v8"); };
   assert.equal(await (await w.get(engine)).text(), source("js/engine.js"));
   assert.equal(await (await w.get(scope, "navigate")).text(), source("index.html"));
   assert.equal(fetched, 0);

@@ -2,6 +2,8 @@ import { addDays } from "./cycle.js";
 import { projectCycleItems } from "./engine.js";
 
 export const REMINDER_HORIZON_DAYS = 366;
+// Worker'ın sendDue sorgusuyla aynı, iki uç da dahil.
+const RETRY_WINDOW = 15 * 60_000;
 const HOURS = [10, 22];
 
 function turkishDate(now) {
@@ -18,6 +20,7 @@ export function buildReminderSchedule({ series = [], entries = [], now = new Dat
   const items = projectCycleItems({
     series, entries, cycle: { startDate: today, endDate: end }, type: "expense", todayStr: today,
   });
+  const earliest = now.getTime() - RETRY_WINDOW;
   const slots = new Set();
   for (const item of items) {
     if (item.paid || item.type !== "expense") continue;
@@ -25,7 +28,7 @@ export function buildReminderSchedule({ series = [], entries = [], now = new Dat
       for (const hour of HOURS) {
         // Türkiye UTC+03:00. Telefonun bölgesinden bağımsız planlanır.
         const at = Date.parse(`${date}T${String(hour).padStart(2,"0")}:00:00+03:00`);
-        if (Number.isFinite(at) && at > now.getTime()) slots.add(at);
+        if (Number.isFinite(at) && at >= earliest) slots.add(at);
       }
     }
   }

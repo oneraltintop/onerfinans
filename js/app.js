@@ -38,7 +38,7 @@ import { createModalController, renderSettingsView } from "./ui-modals.js";
 import * as startEngine from "./engine.js";
 import * as startDb from "./db.js";
 
-const SW_VERSION = "v6";
+const SW_VERSION = "v7";
 const reminderModule = import("./reminder-client.js").catch(() => null);
 let reminderApi = null;
 let reminderStatusText = null;

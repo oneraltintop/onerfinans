@@ -18,7 +18,7 @@ test("cihaz izni, yalnız zaman listesi, ödeme sonrası yenileme, çevrimdış�
   }}}}});
   stub("fetch",async(url,options)=>{
     if(offline)throw new Error("offline");
-    calls.push({url,method:options.method,body:options.body&&JSON.parse(options.body)});
+    calls.push({url,auth:options.headers.Authorization,method:options.method,body:options.body&&JSON.parse(options.body)});
     return Response.json(url.endsWith("/config")?{publicKey:Buffer.from(key).toString("base64url")}:{ok:true});
   });
   try {
@@ -33,6 +33,20 @@ test("cihaz izni, yalnız zaman listesi, ödeme sonrası yenileme, çevrimdış�
     let msg=calls.find(c=>c.method==="PUT").body;
     assert.deepEqual(Object.keys(msg).sort(),["deviceId","endpoint","slots"]);
     assert(msg.slots.length>=2);assert(!JSON.stringify(msg).includes(plan.title));assert(!JSON.stringify(msg).includes("98765.43"));
+    // Modül yeniden yüklendiğinde eski eşleştirme ile doğrudan PUT yapılır.
+    const oldSub = sub, count = calls.length;
+    const reloaded = await import("../js/reminder-client.js?reload");
+    await reloaded.syncReminders({...data, now:new Date("2027-01-14T10:00:01+03:00"),
+      series:[{...plan, startDate:"2027-01-15", dayOfMonth:15}]});
+    assert.equal(calls.length, count + 1);
+    const sync = calls.at(-1);
+    assert.equal(sync.method, "PUT");
+    assert.equal(sync.url, "https://example.workers.dev/api/device");
+    assert.equal(sync.auth, "Bearer " + "a".repeat(43));
+    assert.equal(sync.body.deviceId, msg.deviceId);
+    assert.equal(sync.body.endpoint, endpoint);
+    assert.equal(sync.body.slots[0], Date.parse("2027-01-14T10:00:00+03:00"));
+    assert.equal(sub, oldSub);
     await syncReminders({series:[plan],entries:[{id:"e",seriesId:"plan",index:1,type:"expense",dueDate,amount:1,paid:true}]});
     assert.deepEqual(calls.at(-1).body.slots,[]);
     await testReminder();assert(calls.at(-1).url.endsWith("/api/test"));

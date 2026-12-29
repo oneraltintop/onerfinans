@@ -2,7 +2,7 @@
 
 Bu dizin isteğe bağlı Cloudflare Workers Free + D1 bildirim servisini içerir.
 Uygulama GitHub Pages'de kalır, finansal kayıtlar IndexedDB'de kalır.
-Sunucu yalnızca cihaz kimliği, tarayıcı push adresi, gelecekteki UTC bildirim zamanları
+Sunucu yalnızca cihaz kimliği, tarayıcı push adresi, UTC bildirim zamanları
 ve son gönderim/test zamanını saklar. Eşleştirme kodu, özel VAPID anahtarı ve
 cihazın push adresi hassas bağlantı bilgileridir; GitHub'a yazılmaz.
 
@@ -33,12 +33,28 @@ https://oneraltintop.github.io. VAPID_SUBJECT iletişim için geçerli HTTPS URL
 Farklı bir cihazı ayrı ayrı etkinleştirebilirsiniz. Bildirimi kapatınca yerel
 abonelik kaldırılır ve sunucu cihaz kaydını siler; bağlantı yoksa silme bekler.
 
+## Mevcut v6 kurulumunu güncelleme
+
+Önce mevcut Worker kodunu, ardından PWA'yı güncelleyin. Mevcut D1 bağlantısını,
+Worker adresini, cron ayarını, VAPID anahtarlarını ve eşleştirme kodunu koruyun.
+Yukarıdaki ilk kurulum adımlarını tekrarlamayın. Şema değişikliği gerekmez.
+Uygulamada Yenile ile v7'ye geçin. Eski v6 istemcisi, güncellenene kadar
+saati gelmiş bir bildirimi eşitleme sırasında hâlâ listeden çıkarabilir.
+
 ## Zamanlama ve sınırlar
 
 10.00 ve 22.00 Türkiye saati (07.00 ve 19.00 UTC), vadenin bir gün öncesinde
 ve vade gününde, yalnız ödenmemiş giderler. Aynı saatte vadesi olan ödemeler
 tek genel bildirim. Sonraki açılış, veri değişimi, çevrimiçi olma ve görünür
 uygulamada 10 dakikalık aralık, 366 günlük geleceği yeniden eşitler.
+İstemci, son 15 dakikadaki açık bildirim saatini de listeye ekler. Worker bu
+saati yalnızca aynı cihazın önceki planında da varsa korur. Örneğin 10.00.01'de
+eşitleme, 10.00.05'te çalışacak cron için 10.00 saatini korur. Son açık gider
+ödenirse eşitleme bu saati kaldırır. Cron gönderimi üstlendikten sonra yola
+çıkan bir bildirimi geri almak mümkün değildir. Eşitleme last_sent değerini
+sıfırlamaz. Ağda geçilen süre için tanınan bir dakikalık doğrulama payı,
+15 dakikayı aşmış bir bildirimin gönderilmesine izin vermez.
+
 Uygulama kapalıyken Cloudflare cron işi sunucuda çalışır. Geçici sunucu hataları
 15 dakikalık pencere içinde yeniden denenir. Push hizmeti mesajı 1 saate kadar
 saklayabilir; telefon internetsiz, bildirim izni kapalı veya işletim sistemi

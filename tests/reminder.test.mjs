@@ -23,8 +23,17 @@ test("vadeden önce ve ödeme günü 10/22 Türkiye saati; grup tek bildirim",()
   assert(!JSON.stringify(schedule).includes("Gizli"));
 });
 
-test("geçmiş saati planlamaz, ödenmiş ve silinmiş taksiti çıkarır, değişen vadeye uyar",()=>{
-  assert.deepEqual(buildReminderSchedule({series:[one],now:new Date(expected[0]+1)}),expected.slice(1));
+test("istemci ve Worker 15 dakikalık cron penceresini iki sınır dahil korur", () => {
+  const at = expected[0];
+  for (const delay of [0, 1, 900_000]) {
+    assert.deepEqual(buildReminderSchedule({series:[one], now:new Date(at+delay)}), expected);
+    assert.deepEqual(normalizeSlots([...expected, at], at+delay), expected);
+  }
+  assert.deepEqual(buildReminderSchedule({series:[one], now:new Date(at+900_001)}), expected.slice(1));
+  assert.throws(() => normalizeSlots(expected, at+960_001), /invalid slots/);
+});
+
+test("ödenmiş ve silinmiş taksiti çıkarır, değişen vadeye uyar",()=>{
   const entry={id:"entry",seriesId:"one",index:1,type:"expense",dueDate:due,amount:1,paid:true};
   assert.deepEqual(buildReminderSchedule({series:[one],entries:[entry],now}),[]);
   assert.deepEqual(buildReminderSchedule({series:[one],entries:[{...entry,paid:false,deleted:true}],now}),[]);
@@ -46,12 +55,17 @@ function dbMock() {
   function wrap(statement,args=[]){
     return {bind(...a){return wrap(statement,a)},async run(){return sql.prepare(statement).run(...args)},
       async first(){return sql.prepare(statement).get(...args)||null},
-      async all(){return {results:sql.prepare(statement).all(...args)}}};
+      async all(){
+        const results = sql.prepare(statement).all(...args);
+        if (statement.trimStart().startsWith("SELECT")) await db.afterSelect?.(results);
+        return {results};
+      }};
   }
-  return {sql,prepare:wrap,async batch(statements){
-    sql.exec("BEGIN");try{const out=[];for(const s of statements)out.push(await s.run());sql.exec("COMMIT");return out;}
+  const db = {sql,prepare:wrap,async batch(statements){
+    sql.exec("BEGIN");try{const out=[];for(const s of statements)out.push(await s.all());sql.exec("COMMIT");return out;}
     catch(e){sql.exec("ROLLBACK");throw e;}
   }};
+  return db;
 }
 const origin="https://oneraltintop.github.io", token="a".repeat(43), deviceId="12345678-1234-1234-1234-123456789abc";
 const endpoint="https://fcm.googleapis.com/fcm/send/example";
@@ -60,6 +74,140 @@ function req(path,method="GET",data,auth=token,org=origin) {
   return new Request("https://example.workers.dev"+path,{method,headers:{Origin:org,Authorization:"Bearer "+auth,"Content-Type":"application/json"},
     body:data===undefined?undefined:JSON.stringify(data)});
 }
+function scheduleFixture(t) {
+  const e = env();
+  t.after(() => e.DB.sql.close());
+  let serverTime = expected[0];
+  t.mock.method(Date, "now", () => serverTime);
+  const sent = [];
+  const deliver = async ep => {
+    sent.push(ep);
+    return new Response(null, {status:201});
+  };
+  async function sync(at, {series = [one], entries = [], received = at} = {}) {
+    const slots = buildReminderSchedule({series, entries, now:new Date(at)});
+    serverTime = received;
+    const res = await handleRequest(req("/api/device", "PUT", {deviceId, endpoint, slots}), e);
+    assert.equal(res.status, 200);
+    const row = e.DB.sql.prepare("SELECT * FROM devices WHERE id=?").get(deviceId);
+    assert.equal(row.endpoint, endpoint);
+    assert.equal((await res.json()).count, JSON.parse(row.slots).length);
+    return row;
+  }
+  return {e, sync, sent, cron:(at, send = deliver) => sendDue(e, at, send)};
+}
+
+test("10.00.01 eşitlemesi 10.00.05 cron bildirimini düşürmez, tekrar eşitleme çift göndermez", async t => {
+  const {sync, sent, cron} = scheduleFixture(t);
+  const at = expected[0];
+  await sync(at - 60_000);
+  await sync(at + 1_000);
+  await Promise.all([cron(at + 5_000), cron(at + 5_000)]);
+  assert.deepEqual(sent, [endpoint]);
+  assert.equal((await sync(at + 6_000)).last_sent, at);
+  await cron(at + 300_000);
+  assert.deepEqual(sent, [endpoint]);
+  await cron(expected[1]);
+  assert.deepEqual(sent, [endpoint, endpoint]);
+});
+
+test("cron listeyi okuduktan sonra, gönderimi üstlenmeden önce eşitlenen ödeme iptal edilir", async t => {
+  const {e, sync, sent, cron} = scheduleFixture(t);
+  const at = expected[0];
+  await sync(at - 60_000);
+  let selected = 0;
+  e.DB.afterSelect = async rows => {
+    selected = rows.length;
+    await sync(at + 2_000, {entries:[
+      {id:"paid", seriesId:one.id, index:1, type:"expense", dueDate:due, paid:true},
+    ]});
+  };
+  await cron(at + 1_000);
+  assert.equal(selected, 1);
+  assert.deepEqual(sent, []);
+});
+
+test("gönderim sürerken eşitleme ve ikinci cron aynı bildirimi sahiplenemez", async t => {
+  const {sync, sent, cron} = scheduleFixture(t);
+  const at = expected[0];
+  await sync(at - 60_000);
+  await cron(at, async ep => {
+    sent.push(ep);
+    const row = await sync(at + 1_000);
+    assert.equal(row.last_sent, at);
+    await cron(at + 5_000);
+    return new Response(null, {status:201});
+  });
+  assert.deepEqual(sent, [endpoint]);
+  assert.equal((await sync(at + 6_000)).last_sent, at);
+});
+
+test("22.00 öncesinde çıkan PUT gecikse de 503 sonrası eşitleme son denemeyi korur", async t => {
+  const {sync, sent, cron} = scheduleFixture(t);
+  const at = expected[3];
+  await sync(at - 60_000);
+  await sync(at - 100, {received:at + 100});
+  let attempts = 0;
+  await cron(at + 5_000, async () => {
+    attempts++;
+    return new Response(null, {status:503});
+  });
+  assert.equal(attempts, 1);
+  await sync(at + 600_000);
+  await cron(at + 900_000);
+  assert.deepEqual(sent, [endpoint]);
+});
+
+test("cron öncesi ödenen, silinen veya taşınan taksit iptal edilir, diğer taksitler kalır", async t => {
+  const at = expected[2];
+  const entry = {id:"e", seriesId:plan.id, index:1, type:"expense", dueDate:due, amount:1};
+  for (const change of [{paid:true}, {deleted:true}, {dueDate:"2027-01-17"}]) {
+    const {sync, sent, cron} = scheduleFixture(t);
+    await sync(at - 60_000, {series:[plan]});
+    const row = await sync(at + 1_000, {series:[plan], entries:[{...entry, ...change}]});
+    const slots = JSON.parse(row.slots);
+    assert(!slots.includes(at));
+    assert(slots.includes(stamp("2027-02-15","10")));
+    await cron(at + 5_000);
+    assert.deepEqual(sent, []);
+  }
+});
+
+test("aynı saatteki son açık gider ödenene kadar tek hatırlatma kalır", async t => {
+  const {sync, sent, cron} = scheduleFixture(t);
+  const at = expected[0], series = [one, {...one, id:"other"}];
+  await sync(at - 60_000, {series});
+  const paid = series.map(s => ({id:"e"+s.id, seriesId:s.id, index:1, type:"expense", dueDate:due, paid:true}));
+  await sync(at + 1_000, {series, entries:paid.slice(0,1)});
+  await cron(at + 5_000);
+  assert.deepEqual(sent, [endpoint]);
+  const row = await sync(expected[1] + 1_000, {series, entries:paid});
+  assert.deepEqual(JSON.parse(row.slots), []);
+  await cron(expected[1] + 5_000);
+  assert.deepEqual(sent, [endpoint]);
+});
+
+test("ilk kayıt veya yeni gider geçmişe dönük bildirim oluşturmaz", async t => {
+  const {sync, sent, cron} = scheduleFixture(t);
+  const at = expected[0];
+  await sync(at + 1_000);
+  await sync(at + 2_000, {series:[{...one, id:"new"}]});
+  await cron(at + 5_000);
+  assert.deepEqual(sent, []);
+  await cron(expected[1]);
+  assert.deepEqual(sent, [endpoint]);
+});
+
+test("15 dakika sınırını yolda geçen PUT eski saati düşürür, yeni planı kabul eder", async t => {
+  const {sync, sent, cron} = scheduleFixture(t);
+  const at = expected[0];
+  await sync(at - 60_000);
+  const row = await sync(at + 900_000, {received:at + 900_001});
+  assert.deepEqual(JSON.parse(row.slots), expected.slice(1));
+  await cron(at + 900_001);
+  assert.deepEqual(sent, []);
+});
+
 test("sunucu yalnız doğru köken ve eşleştirme koduyla cihaz kabul eder",async()=>{
   const e=env();
   assert.equal((await handleRequest(req("/api/config","GET",undefined,token,"https://other.com"),e)).status,403);
@@ -67,7 +215,7 @@ test("sunucu yalnız doğru köken ve eşleştirme koduyla cihaz kabul eder",asy
   assert.equal((await handleRequest(req("/api/config"),e)).status,200);
   assert.equal((await handleRequest(req("/api/device","PUT",{deviceId,endpoint:"https://127.0.0.1/",slots:[]}),e)).status,400);
   assert(validEndpoint(endpoint));assert(!validEndpoint("https://fcm.googleapis.com.evil.example/fcm"));
-  assert.throws(()=>normalizeSlots([Date.now()],Date.now()));
+  assert.throws(()=>normalizeSlots([expected[0]+1],expected[0]));
   assert.equal((await handleRequest(req("/api/device","PUT",{deviceId,endpoint,slots:[]}),e)).status,200);
   assert.equal(e.DB.sql.prepare("SELECT count(*) AS n FROM devices").get().n,1);
   assert.equal((await handleRequest(req("/api/device","DELETE",{deviceId}),e)).status,200);
